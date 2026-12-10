@@ -197,6 +197,9 @@ class Rig:
     glb_bytes: bytes | None = None
     #: free-form, shown in the UI ("I saw a person with long arms")
     notes: str = ""
+    #: The rigger's own id for this rig (seg_server's classify_id), so its
+    #: joints can be moved by hand and re-rigged. Empty when unknown.
+    source_id: str = ""
 
     def to_json(self, glb_url: str | None = None) -> dict[str, Any]:
         return {
@@ -212,6 +215,10 @@ class Rig:
             "bone_aliases": {"mixamo": MIXAMO_BONE_MAP},
             "glb_url": glb_url,
             "notes": self.notes,
+            # Any 3D model's joints can be moved; one the avatar builder made
+            # is re-rigged around them, skin weights and all.
+            "joints_movable": self.format == "glb",
+            "joints_rebuild": bool(self.source_id) and self.format == "glb",
         }
 
 
@@ -278,6 +285,16 @@ class TrainConfig:
     #: the rest pose. Trainers should still measure ``match`` from the rest
     #: pose, so rounds are comparable and the number keeps climbing.
     start_pose: dict[str, list[float]] | None = None
+    #: The squash/stretch to start from, alongside start_pose.
+    start_stretch: float = 0.0
+    #: For a move with several key poses (rewards.key_frames): where to start
+    #: each one, as [{"pose": ..., "stretch": ...}], in order. A key pose
+    #: past the end of this list starts from start_pose/start_stretch.
+    start_keys: list[dict[str, Any]] | None = None
+    #: The avatar's resting pose (Avatar.rest_pose): where a fresh round
+    #: starts, what `match` is measured from, and what bones a move leaves
+    #: out are at. None is the T-pose. Set by the server, not the client.
+    rest_pose: dict[str, list[float]] | None = None
 
     @classmethod
     def from_json(cls, data: dict[str, Any] | None) -> "TrainConfig":
@@ -294,6 +311,14 @@ class TrainConfig:
             reward_weights=weights,
             start_pose=(validate_pose(data["start_pose"], where="start_pose")
                         if data.get("start_pose") else None),
+            start_stretch=_clamp(float(data.get("start_stretch") or 0.0),
+                                 -MAX_STRETCH, MAX_STRETCH),
+            start_keys=[{
+                "pose": validate_pose(k.get("pose") or {}, where=f"start_keys[{i}]"),
+                "stretch": _clamp(float(k.get("stretch") or 0.0),
+                                  -MAX_STRETCH, MAX_STRETCH),
+            } for i, k in enumerate(data["start_keys"])]
+            if data.get("start_keys") else None,
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -320,6 +345,18 @@ class Episode:
     #: When the sliders are set to reward something other than copying the
     #: target, the two diverge — which is exactly the lesson.
     match: float = 0.0
+
+    #: The learner's squash/stretch with `pose` (see Keyframe.stretch). It is
+    #: learned like the joints, and only moves when the target stretches.
+    stretch: float = 0.0
+
+    #: A move with several key poses is learned one key pose at a time:
+    #: which one this episode is working on (0-based), out of how many, and
+    #: the match to that one. `match` is then the average over all of them,
+    #: so it keeps climbing across the run.
+    key: int = 0
+    keys: int = 1
+    key_match: float = 0.0
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)

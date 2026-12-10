@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import config
+from rewards import full_pose
 from schemas import Clip, Rig, TrainConfig
 
 
@@ -34,16 +35,35 @@ class Avatar:
     #: Contract bones the model really has. A GLB may lack limbs, and only a
     #: fish has a tail; the Teach sliders offer only what can move.
     bones: list[str] = field(default_factory=list)
+    #: Bumped each time the rig is rebuilt (moving joints), so the browser
+    #: loads the new model instead of the one it has.
+    rig_version: int = 0
+    #: The last move of its joints, if it can still be undone: "rebuild"
+    #: (seg_server keeps the joints before it) or "pivot" (undo_glb does).
+    joints_undo: str | None = None
+    #: The GLB before the last pivot-only move of its joints.
+    undo_glb: bytes | None = None
+    #: How it stands when nothing moves it: bone -> rotation, for the bones
+    #: that differ from the T-pose (arms at its sides, say). Moves leave the
+    #: bones they don't mention here, and training starts and measures from
+    #: it. See pose_library.default_rest_pose.
+    rest_pose: dict[str, list[float]] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, Any]:
-        glb_url = f"/api/avatars/{self.id}/glb" if self.rig.format == "glb" else None
+        glb_url = (f"/api/avatars/{self.id}/glb"
+                   + (f"?v={self.rig_version}" if self.rig_version else "")
+                   if self.rig.format == "glb" else None)
         return {
             "id": self.id,
             "name": self.name,
             "image_url": f"/api/avatars/{self.id}/image" if self.image_path else None,
-            "rig": self.rig.to_json(glb_url=glb_url),
+            # The viewport reads the resting pose off the rig, so every
+            # screen stands the avatar the same way.
+            "rig": {**self.rig.to_json(glb_url=glb_url),
+                    "rest_pose": full_pose({}, self.rest_pose)},
             "clips": [clip.to_json() for clip in self.clips],
             "bones": self.bones,
+            "joints_moved": self.joints_undo is not None,
         }
 
 

@@ -9,9 +9,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
@@ -26,19 +28,26 @@ import providers
 from auth import RateLimiter, limiter, require_token
 from jobs import runner
 from logs import log
+from pose_library import default_rest_pose, with_way_back
 from providers.real.rigging import GlbError as RemoteGlbError
-from providers.real.rigging import rewrite_glb_joint_names
-from rewards import TERM_LABELS
+from providers.real.rigging import (
+    remote_joint_names,
+    rewrite_glb_joint_names,
+    seg_server_id,
+)
+from rewards import TERM_LABELS, full_pose, quat_angle
 from schemas import (
     BONES,
     Clip,
     ContractError,
+    IDENTITY_QUAT,
     ProviderError,
     Rig,
     TAIL_BONES,
     TrainConfig,
     schema_json,
     validate_clip,
+    validate_pose,
     validate_rig,
 )
 from store import store
@@ -147,15 +156,21 @@ def _add_avatar(rig: Rig, **kwargs):
     if rig.format != "glb":
         # The stick figure: everything but the tail it doesn't draw.
         avatar.bones = [b for b in BONES if b not in TAIL_BONES]
+        avatar.rest_pose = default_rest_pose(avatar.bones)
         return avatar
+    # Fins and wings rest spread out; seg_server's names say which they are.
+    remote = remote_joint_names(rig.glb_bytes)
+    joint_names = [*remote, *remote.values()]
     try:
         document, binary = gltf.read_glb(rig.glb_bytes)
         avatar.bones = [b for b in BONES if b in gltf.resolve_bones(document)]
+        avatar.rest_pose = default_rest_pose(avatar.bones, joint_names)
         found = gltf.read_clips(document, binary)
     except gltf.GlbError as exc:
         log(f"[avatar] {avatar.id}: couldn't read its animations: {exc}")
         # Bones unknown: offer what a person has rather than nothing.
         avatar.bones = avatar.bones or [b for b in BONES if b not in TAIL_BONES]
+        avatar.rest_pose = default_rest_pose(avatar.bones, joint_names)
         return avatar
 
     for raw in found:
@@ -242,6 +257,9 @@ def sideload_avatar():
         skeleton=list(BONES),
         glb_bytes=glb_bytes,
         notes="Sideloaded rigged GLB.",
+        # One built by the avatar builder (and exported from here) says which,
+        # so its joints can still be moved.
+        source_id=seg_server_id(glb_bytes),
     ))
     avatar = _add_avatar(rig)
     return jsonify(avatar.to_json()), 201
@@ -264,6 +282,122 @@ def get_avatar(avatar_id: str):
     avatar = store.get_avatar(avatar_id)
     if not avatar:
         return fail("That avatar doesn't exist.", 404)
+    return jsonify(avatar.to_json())
+
+
+@app.post("/api/avatars/<avatar_id>/joints")
+def move_avatar_joints(avatar_id: str):
+    """Move joints by hand.
+
+    Body: {"positions": {joint: [x, y, z]}} with joints named as in the
+    avatar's GLB (or as three.js shows them) and positions in its model space
+    at rest, or {"undo": true} to put back the joints from before the last
+    move. A job; its result is the avatar with its new rig.
+
+    A model the avatar builder (seg_server) made is re-rigged around the new
+    joints, skin weights and all. Any other GLB has its joints moved as
+    pivots: each turns about its new place, but the mesh keeps its weights
+    (gltf.move_joint_pivots). {"mode": "pivot"} asks for that either way.
+    """
+    avatar = store.get_avatar(avatar_id)
+    if not avatar:
+        return fail("That avatar doesn't exist.", 404)
+    if avatar.rig.format != "glb" or not avatar.rig.glb_bytes:
+        return fail("The stick figure's joints can't be moved — load a 3D "
+                    "model to move its joints.", 409)
+
+    body = request.json or {}
+    undo = bool(body.get("undo"))
+    rebuild = bool(avatar.rig.source_id) and body.get("mode") != "pivot"
+    if undo:
+        if not avatar.joints_undo:
+            return fail("There's nothing to undo.", 409)
+        rebuild = avatar.joints_undo == "rebuild"
+
+    positions: dict[str, list[float]] = {}
+    if not undo:
+        raw = body.get("positions")
+        if not isinstance(raw, dict) or not raw:
+            return fail("Move a joint first.")
+        names = remote_joint_names(avatar.rig.glb_bytes)
+        names.update({gltf.sanitize_node_name(k): v for k, v in list(names.items())})
+        for joint, position in raw.items():
+            try:
+                xyz = [float(v) for v in position]
+            except (TypeError, ValueError):
+                xyz = []
+            if len(xyz) != 3 or not all(math.isfinite(v) for v in xyz):
+                return fail(f"{joint}: a position is three numbers.")
+            if rebuild:
+                if joint not in names:
+                    return fail(f"This avatar has no joint called {joint!r}.")
+                positions[names[joint]] = xyz
+            else:
+                positions[joint] = xyz
+
+    def rebuilt(progress):
+        rigger = providers.get_rigger()
+        return validate_rig(rigger.move_joints(avatar.rig.source_id, positions,
+                                               progress, undo=undo))
+
+    def pivoted(_progress):
+        if undo:
+            glb = avatar.undo_glb
+        else:
+            document, binary = gltf.read_glb(avatar.rig.glb_bytes)
+            try:
+                binary = gltf.move_joint_pivots(document, binary, positions)
+            except gltf.GlbError as exc:
+                raise ProviderError("Those joints couldn't be moved.",
+                                    detail=str(exc)) from exc
+            glb = gltf.write_glb(document, binary)
+        return validate_rig(replace(avatar.rig, glb_bytes=glb))
+
+    def work(progress):
+        before = avatar.rig.glb_bytes
+        rig = rebuilt(progress) if rebuild else pivoted(progress)
+        avatar.rig = rig
+        avatar.rig_version += 1
+        # One step of undo, either way: a move can be undone, an undo can't.
+        avatar.joints_undo = None if undo else ("rebuild" if rebuild else "pivot")
+        avatar.undo_glb = None if undo or rebuild else before
+        try:
+            document, _binary = gltf.read_glb(rig.glb_bytes)
+            avatar.bones = [b for b in BONES if b in gltf.resolve_bones(document)]
+        except gltf.GlbError as exc:
+            log(f"[joints] {avatar.id}: couldn't read the new rig's bones: {exc}")
+        log(f"[joints] {avatar.id}: {'undid the last move' if undo else f'moved {sorted(positions)}'}"
+            f" ({'rebuilt' if rebuild else 'pivots'}); rig v{avatar.rig_version}")
+        return avatar.to_json()
+
+    job = runner.submit(work, message="Moving the joints...")
+    return jsonify(job.to_json()), 202
+
+
+@app.put("/api/avatars/<avatar_id>/rest_pose")
+def set_rest_pose(avatar_id: str):
+    """How the avatar stands when nothing moves it.
+
+    Body: {"pose": {bone: [x, y, z, w]}} (bones left out stay at the
+    T-pose), or {"default": true} for arms at its sides again. Returns the
+    avatar.
+    """
+    avatar = store.get_avatar(avatar_id)
+    if not avatar:
+        return fail("That avatar doesn't exist.", 404)
+    body = request.json or {}
+    if body.get("default"):
+        remote = remote_joint_names(avatar.rig.glb_bytes) if avatar.rig.glb_bytes else {}
+        avatar.rest_pose = default_rest_pose(avatar.bones, [*remote, *remote.values()])
+    else:
+        try:
+            pose = validate_pose(body.get("pose") or {}, where="pose")
+        except ContractError as exc:
+            log(f"[rest pose] {avatar_id}: rejected: {exc}")
+            return fail("That resting pose couldn't be saved.")
+        # Keep only what differs from the T-pose, so it reads like the default.
+        avatar.rest_pose = {b: q for b, q in pose.items()
+                            if quat_angle(q, IDENTITY_QUAT) > 1e-4}
     return jsonify(avatar.to_json())
 
 
@@ -409,6 +543,10 @@ def create_pose(avatar_id: str):
     def work(progress):
         clip = validate_clip(poser.pose(prompt, avatar.rig, progress))
         clip.prompt = clip.prompt or prompt
+        # "Raise your arms" lowers them again too, so the move loops smoothly.
+        there_and_back = with_way_back(clip.keyframes)
+        if len(there_and_back) != len(clip.keyframes):
+            clip.keyframes, clip.loop = there_and_back, True
         return store.add_clip(clip).to_json()
 
     job = runner.submit(work, message="Thinking about that move...")
@@ -465,9 +603,11 @@ def create_run():
         return fail("Pick a move to train towards first.", 404)
 
     cfg = TrainConfig.from_json(body.get("config"))
+    # Start, and measure the match, from how the avatar stands at rest.
+    cfg.rest_pose = full_pose({}, avatar.rest_pose)
 
     # "Keep training": start from the pose an earlier round ended on, so
-    # practice adds up instead of starting from the T-pose every time.
+    # practice adds up instead of starting from rest every time.
     previous = None
     if body.get("continue_from"):
         previous = store.get_run(body["continue_from"])
@@ -475,6 +615,9 @@ def create_run():
             return fail("That earlier round doesn't exist.", 404)
         try:
             cfg.start_pose = export.final_pose(previous)
+            cfg.start_stretch = export.final_stretch(previous)
+            cfg.start_keys = [{"pose": pose, "stretch": stretch}
+                              for pose, stretch in export.final_keys(previous)]
         except export.ExportError as exc:
             return fail(exc.user_message, exc.status)
 

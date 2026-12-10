@@ -71,6 +71,10 @@ export const api = {
 
   getAvatar: (id) => request(`/api/avatars/${id}`),
 
+  // How the avatar stands at rest: { pose } or { default: true }. Returns it.
+  setRestPose: (id, body) => request(`/api/avatars/${id}/rest_pose`,
+                                     { ...json(body), method: "PUT" }),
+
   // A photo's subject on a transparent background, as a PNG blob.
   async cutOutPhoto(imageBlob) {
     const form = new FormData();
@@ -95,6 +99,13 @@ export const api = {
     form.append("style", style);
     const job = await request("/api/renders", { method: "POST", body: form });
     return waitForJob(job, onProgress);
+  },
+
+  // Move joints by hand: { positions: { joint: [x, y, z] } }, or { undo: true }.
+  // Rebuilding the rig takes a minute or so; resolves to the updated avatar.
+  async moveJoints(avatarId, body, onProgress) {
+    const job = await request(`/api/avatars/${avatarId}/joints`, json(body));
+    return waitForJob(job, onProgress, { interval: 1000 });
   },
 
   async tposeAvatar(avatarId, onProgress) {

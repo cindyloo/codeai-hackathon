@@ -58,6 +58,11 @@ export async function boot() {
   }
 }
 
+/** How the current avatar stands at rest: every bone (the T-pose without one). */
+export function avatarRest() {
+  return state.avatar?.rig?.rest_pose || state.schema.rest_pose;
+}
+
 export function goTo(step) {
   if (canEnter(step)) state.step = step;
 }

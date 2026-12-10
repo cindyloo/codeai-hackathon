@@ -626,7 +626,17 @@ input[type="range"] { width: 100%; accent-color: var(--brand); }
   width: 100%; min-width: 0; padding: .4rem .5rem; border: var(--edge);
   border-radius: 10px; background: var(--panel); color: var(--ink); font: inherit;
 }
+.combine-row.then {
+  grid-template-columns: auto minmax(0, 1fr) minmax(9rem, auto) auto;
+}
+.combine-then { font-size: .8rem; color: var(--muted, #888); }
+.combine-remove { padding: .2rem .55rem; }
 .move-combiner p.small { font-size: .78rem; margin: .2rem 0 0; }
 @media (max-width: 560px) {
   .combine-row { grid-template-columns: 1fr; }
+  .combine-row.then { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .combine-row.then .render-segmented { grid-column: 1 / -1; grid-row: 2; }
 }
+
+.joint-moves { margin: .3rem 0 .6rem; padding-left: 1.1rem; font-size: .85rem; }
+.joint-moves li { text-transform: capitalize; }

@@ -23,8 +23,9 @@ from typing import Iterator
 
 from providers.base import Trainer
 from rewards import (
+    characteristic_frame,
+    match_to,
     per_joint_error,
-    pose_distance,
     quat_from_euler,
     quat_mul,
     quat_slerp,
@@ -35,23 +36,15 @@ from schemas import (
     Clip,
     Episode,
     IDENTITY_QUAT,
-    REST_POSE,
+    MAX_STRETCH,
     Rig,
     TrainConfig,
 )
 
 
 def characteristic_pose(clip: Clip) -> dict[str, list[float]]:
-    """The keyframe that best represents a clip — the one furthest from rest.
-
-    A wave is mostly 'arm up'; which frame of the wave you train toward barely
-    matters, but picking the most extreme one gives the clearest target for a
-    child to compare against.
-    """
-    if not clip.keyframes:
-        return dict(REST_POSE)
-    return max(clip.keyframes,
-               key=lambda kf: pose_distance(kf.pose, REST_POSE)).pose
+    """The keyframe that best represents a clip; see rewards.characteristic_frame."""
+    return characteristic_frame(clip)[0]
 
 
 def _jitter(pose: dict[str, list[float]], sigma_deg: float,
@@ -77,30 +70,45 @@ class MockTrainer(Trainer):
     def train(self, rig: Rig, target: Clip, cfg: TrainConfig,
               stop: threading.Event) -> Iterator[Episode]:
         rng = random.Random(cfg.seed or None)
-        goal = characteristic_pose(target)
+        # One hill-climb per key pose of the target; see each_key_pose.
+        yield from self.each_key_pose(
+            target, cfg, stop,
+            lambda *args: self._train_pose(cfg, rng, *args))
+
+    def _train_pose(self, cfg: TrainConfig, rng: random.Random,
+                    goal: dict[str, list[float]], goal_stretch: float,
+                    episodes: int, start_pose: dict[str, list[float]],
+                    start_stretch: float,
+                    stop: threading.Event) -> Iterator[Episode]:
+        # Only try squashing and stretching when the target does; otherwise
+        # it would just drift along with whatever joint change got accepted.
+        learn_stretch = bool(goal_stretch or start_stretch)
+
+        def score(pose, stretch, previous, previous_stretch):
+            return reward(pose, goal, cfg.reward_weights, previous=previous,
+                          stretch=stretch, target_stretch=goal_stretch,
+                          previous_stretch=previous_stretch)
 
         # A later round carries on from where an earlier one ended.
-        current = {**REST_POSE, **(cfg.start_pose or {})}
-        current_reward, _ = reward(current, goal, cfg.reward_weights,
-                                   previous=current)
+        current = dict(start_pose)
+        current_stretch = start_stretch
+        current_reward, _ = score(current, current_stretch,
+                                  current, current_stretch)
         best_reward = current_reward
 
-        # How far the T-pose is from the goal, so `match` can express progress
-        # as "0% = the T-pose, 100% = the target". Measured from the T-pose even
-        # when continuing, so every round is on the same scale.
-        baseline = max(pose_distance(REST_POSE, goal), 1e-6)
+        # "0% = the T-pose, 100% = the target", the same scale every round.
+        def match_of(pose, stretch) -> float:
+            return match_to(pose, stretch, goal, goal_stretch, cfg.rest_pose)
 
-        def match_of(pose) -> float:
-            return max(0.0, min(1.0, 1.0 - pose_distance(pose, goal) / baseline))
-
-        for episode in range(1, cfg.episodes + 1):
+        for episode in range(1, episodes + 1):
             if stop.is_set():
                 # The child pressed stop. Report where we got to and return.
                 yield Episode(episode=episode - 1, reward=current_reward,
                               best_reward=best_reward, pose=current,
                               per_joint_error=per_joint_error(current, goal),
                               exploration=0.0, done=True, note="Stopped",
-                              match=match_of(current))
+                              match=match_of(current, current_stretch),
+                              stretch=round(current_stretch, 4))
                 return
 
             # Exploration decays from cfg.exploration to near zero: big wild
@@ -109,12 +117,20 @@ class MockTrainer(Trainer):
             # The floor matters: decaying exploration all the way to zero leaves
             # the learner unable to fix whatever it still has wrong, and it
             # plateaus visibly short of the target.
-            progress_fraction = episode / cfg.episodes
+            progress_fraction = episode / episodes
             sigma = cfg.exploration * 40.0 * (1.0 - progress_fraction) + 4.0
 
-            candidate = _jitter(current, sigma, rng)
-            candidate_reward, breakdown = reward(
-                candidate, goal, cfg.reward_weights, previous=current)
+            # Stretch is tried on its own, like a joint: a try that also
+            # moved joints would mostly be judged on those.
+            candidate, candidate_stretch = current, current_stretch
+            if learn_stretch and rng.random() < 0.3:
+                # sigma is in degrees; 40 degrees of jitter ~ a 30% stretch.
+                candidate_stretch = max(-MAX_STRETCH, min(MAX_STRETCH,
+                    current_stretch + rng.gauss(0, sigma / 40.0 * 0.3)))
+            else:
+                candidate = _jitter(current, sigma, rng)
+            candidate_reward, breakdown = score(
+                candidate, candidate_stretch, current, current_stretch)
 
             note = ""
             if candidate_reward > current_reward:
@@ -126,12 +142,13 @@ class MockTrainer(Trainer):
                                           blend))
                     for bone in current
                 }
+                current_stretch += blend * (candidate_stretch - current_stretch)
                 # Scored as staying put, the same way the next candidate's
                 # step will be judged against it. Scoring it against the pose
                 # before (or, at the start, against nothing) mixed two
                 # different questions and could freeze "Move smoothly".
-                current_reward, breakdown = reward(
-                    current, goal, cfg.reward_weights, previous=current)
+                current_reward, breakdown = score(
+                    current, current_stretch, current, current_stretch)
                 if current_reward > best_reward:
                     best_reward = current_reward
                     if episode > 1:
@@ -149,7 +166,8 @@ class MockTrainer(Trainer):
                 pose=current,
                 per_joint_error=per_joint_error(current, goal),
                 exploration=round(sigma / 36.0, 3),
-                done=episode == cfg.episodes,
+                done=episode == episodes,
                 note=note,
-                match=match_of(current),
+                match=match_of(current, current_stretch),
+                stretch=round(current_stretch, 4),
             )

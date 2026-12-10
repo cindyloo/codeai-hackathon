@@ -1,14 +1,14 @@
 // Combine moves by body part: the tail from one move, the fins from
 // another, and so on, saved as one new move.
 //
-// Each part plays its own move at its own speed, looped; parts with no move
-// stay still. The merge itself is combineClips() in pose.js. The parent shows
+// Each part plays its own moves, one after another at their own speeds,
+// looped; parts with no move stay still. The merge itself is combineClips() in pose.js. The parent shows
 // the result as a clip, as it does for the move builder.
 
 import { computed, reactive, ref, watch } from "vue";
 import { api } from "../api.js";
 import { clipMoves, clipSeconds, combineClips, COMBINE_FPS } from "../pose.js";
-import { addClip, state } from "../store.js";
+import { addClip, avatarRest, state } from "../store.js";
 
 const PARTS = [
   { id: "body", label: "Body", bones: ["hips", "spine"] },
@@ -31,8 +31,11 @@ const SPEEDS = [
 export const MoveCombiner = {
   emits: ["preview", "saved"],
   setup(_props, { emit }) {
-    const picks = reactive(Object.fromEntries(
-      PARTS.map((p) => [p.id, { clipId: "", speed: 1 }])));
+    // Per part, the moves it plays in order: [{ clipId, speed }].
+    const blank = () => ({ clipId: "", speed: 1 });
+    const picks = reactive(Object.fromEntries(PARTS.map((p) => [p.id, [blank()]])));
+    const addStep = (partId) => picks[partId].push(blank());
+    const removeStep = (partId, index) => picks[partId].splice(index, 1);
     const name = ref("");
     const busy = ref(false);
     const error = ref(null);
@@ -55,13 +58,14 @@ export const MoveCombiner = {
     const layers = computed(() => parts.value.map((p) => ({
       bones: p.bones,
       stretch: Boolean(p.stretch),
-      clip: clipById(picks[p.id].clipId),
-      speed: picks[p.id].speed,
+      steps: picks[p.id].map((step) => ({
+        clip: clipById(step.clipId), speed: step.speed })),
     })));
 
-    const chosen = computed(() => layers.value.filter((l) => l.clip));
+    const chosen = computed(() =>
+      layers.value.flatMap((l) => l.steps.filter((s) => s.clip)));
     const keyframes = computed(() =>
-      combineClips(layers.value, state.schema.rest_pose));
+      combineClips(layers.value, avatarRest()));
     const seconds = computed(() => keyframes.value.at(-1)?.t || 0);
 
     const suggestedName = computed(() => {
@@ -79,7 +83,7 @@ export const MoveCombiner = {
 
     function preview() {
       emit("preview", {
-        pose: state.schema.rest_pose, stretch: 0,
+        pose: avatarRest(), stretch: 0,
         clip: keyframes.value.length ? clip.value : null,
       });
     }
@@ -94,7 +98,7 @@ export const MoveCombiner = {
         const { duration: _d, ...body } = clip.value;
         const saved = await api.createClip(body);
         addClip(saved);
-        for (const part of PARTS) picks[part.id].clipId = "";
+        for (const part of PARTS) picks[part.id] = [blank()];
         name.value = "";
         emit("saved", saved);
       } catch (err) {
@@ -106,30 +110,37 @@ export const MoveCombiner = {
 
     return {
       parts, picks, name, busy, error, SPEEDS, chosen, seconds,
-      suggestedName, clipSeconds, save,
+      suggestedName, clipSeconds, save, addStep, removeStep,
     };
   },
   template: `
     <div class="move-builder move-combiner">
-      <p class="muted">Pick a move for each part. Each part plays its own move
-         at its own speed, over and over; parts you leave alone stay still.</p>
+      <p class="muted">Pick a move for each part, or several to play one after
+         another. Each part plays its moves over and over; parts you leave
+         alone stay still.</p>
 
       <fieldset v-for="part in parts" :key="part.id">
         <legend>{{ part.label }}</legend>
-        <div class="combine-row">
-          <select v-model="picks[part.id].clipId" :aria-label="part.label + ' move'">
-            <option value="">Stay still</option>
+        <div v-for="(step, i) in picks[part.id]" :key="i" class="combine-row"
+             :class="{ then: i > 0 }">
+          <span v-if="i > 0" class="combine-then">then</span>
+          <select v-model="step.clipId" :aria-label="part.label + ' move ' + (i + 1)">
+            <option value="">{{ i ? 'Pick a move' : 'Stay still' }}</option>
             <option v-for="c in part.options" :key="c.id" :value="c.id">
               {{ c.name }} ({{ clipSeconds(c).toFixed(1) }}s)
             </option>
           </select>
           <div class="render-segmented four" role="group" :aria-label="part.label + ' speed'">
             <button v-for="s in SPEEDS" :key="s.value"
-                    :class="{ active: picks[part.id].speed === s.value }"
-                    :disabled="!picks[part.id].clipId"
-                    @click="picks[part.id].speed = s.value">{{ s.label }}</button>
+                    :class="{ active: step.speed === s.value }"
+                    :disabled="!step.clipId"
+                    @click="step.speed = s.value">{{ s.label }}</button>
           </div>
+          <button v-if="i > 0" class="ghost combine-remove" :aria-label="'Remove move ' + (i + 1)"
+                  @click="removeStep(part.id, i)">×</button>
         </div>
+        <button v-if="picks[part.id].at(-1).clipId && part.options.length"
+                class="ghost small" @click="addStep(part.id)">+ then another move</button>
         <p v-if="!part.options.length" class="muted small">
           None of your moves move this part yet.
         </p>

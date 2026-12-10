@@ -13,13 +13,16 @@ from __future__ import annotations
 
 import hashlib
 
-from rewards import quat_from_euler
-from schemas import ARTICULATED_BONES, Keyframe
+from rewards import quat_from_euler, target_distance
+from schemas import ARTICULATED_BONES, MAX_CLIP_DURATION, MAX_KEYFRAMES, Keyframe
 
 #: Rotation conventions for this skeleton, reused verbatim as domain
 #: knowledge in both the hand-authored builders below and in
 #: providers/real/posing.py's LLM system prompt — do not re-derive these,
 #: they were worked out and verified by hand once already.
+#: How far below the T-pose arms hang when resting at a character's sides.
+ARMS_DOWN_DEGREES = 70.0
+
 ROTATION_NOTES = """\
 ARMS. The left arm rests along -X, the right along +X.
   raise:        L_shoulder z = -90 is straight up;  R_shoulder z = +90
@@ -27,6 +30,12 @@ ARMS. The left arm rests along -X, the right along +X.
   swing fwd:    rotate about Y. +Y swings the LEFT arm forward and the
                 RIGHT arm backward, which is what you want for a walk.
   (rotating an arm about X does nothing — it is already the X axis.)
+  resting:      a character with arms stands with them down at its sides:
+                L_shoulder z = +70, R_shoulder z = -70. A bone you leave out
+                of a pose stays at rest, so arms you don't mention hang down.
+                (Fins and wings rest spread out instead.)
+  swing a hanging arm: keep its resting z and add x: -25 swings it forward,
+                +25 back. e.g. L_shoulder = (-25, 0, 70).
 
 LEGS. Both legs rest along -Y.
   swing fwd:    NEGATIVE x rotation (-30 = thigh forward)
@@ -107,13 +116,14 @@ def dance() -> list[Keyframe]:
 
 def walk() -> list[Keyframe]:
     return [
-        # left leg forward, right leg trailing with a bent knee; arms opposite
+        # left leg forward, right leg trailing with a bent knee; the arms
+        # hang at the sides and swing opposite the legs
         kf(0.0, L_hip=(-30, 0, 0), R_hip=(30, 0, 0), R_knee=(25, 0, 0),
-           L_shoulder=(0, 25, 0), R_shoulder=(0, 25, 0)),
+           L_shoulder=(25, 0, ARMS_DOWN_DEGREES), R_shoulder=(-25, 0, -ARMS_DOWN_DEGREES)),
         kf(0.5, L_hip=(30, 0, 0), R_hip=(-30, 0, 0), L_knee=(25, 0, 0),
-           L_shoulder=(0, -25, 0), R_shoulder=(0, -25, 0)),
+           L_shoulder=(-25, 0, ARMS_DOWN_DEGREES), R_shoulder=(25, 0, -ARMS_DOWN_DEGREES)),
         kf(1.0, L_hip=(-30, 0, 0), R_hip=(30, 0, 0), R_knee=(25, 0, 0),
-           L_shoulder=(0, 25, 0), R_shoulder=(0, 25, 0)),
+           L_shoulder=(25, 0, ARMS_DOWN_DEGREES), R_shoulder=(-25, 0, -ARMS_DOWN_DEGREES)),
     ]
 
 
@@ -174,6 +184,61 @@ LIBRARY: list[tuple[tuple[str, ...], str, callable, bool]] = [
     (("bow", "bowing", "thank you"), "Bow", bow, False),
     (("t-pose", "t pose", "stand", "neutral", "rest", "still"), "Stand", t_pose, False),
 ]
+
+
+#: Seg_server joint name words for "arms" that aren't arms: fins and wings
+#: stick out, and a four-legged animal's front legs already stand on the
+#: ground, so all stay as rigged rather than folding down.
+SPREAD_LIMB_WORDS = ("fin", "wing", "front_")
+
+
+def default_rest_pose(bones, joint_names=()) -> dict[str, list[float]]:
+    """An avatar's resting pose to start from: arms at its sides.
+
+    Only for real arms. A fish's fins, a bird's or bee's wings and a
+    four-legged animal's front legs are its arm bones too (see
+    providers/real/rigging.py), but they aren't arms at rest, so a rig whose
+    joint names (`joint_names`, its seg_server names) say fin, wing or front
+    keeps them as rigged. So does anything without both arms.
+    Returns only the bones it changes; the rest are at the T-pose.
+    """
+    if not {"L_shoulder", "R_shoulder"} <= set(bones):
+        return {}
+    if any(word in name.lower() for name in joint_names for word in SPREAD_LIMB_WORDS):
+        return {}
+    return {
+        # The left arm lies along -X, so lowering it is +Z; the right, -Z.
+        "L_shoulder": list(quat_from_euler(0, 0, ARMS_DOWN_DEGREES)),
+        "R_shoulder": list(quat_from_euler(0, 0, -ARMS_DOWN_DEGREES)),
+    }
+
+
+#: A move ending this far from where it started gets its way back added.
+WAY_BACK_DISTANCE = 0.05
+
+
+def with_way_back(keyframes: list[Keyframe]) -> list[Keyframe]:
+    """The move there and back: its keyframes, then the same path in reverse.
+
+    "Raise your arms" that stops at the top would snap back down when it
+    loops; played backwards after itself, it lowers them again, so the twin
+    of the motion is part of the move. A move that already ends where it
+    began, or a single pose (which plays there and back by itself), comes
+    back unchanged — as does one too long to double within the clip limits.
+    """
+    if len(keyframes) < 2:
+        return list(keyframes)
+    first, last = keyframes[0], keyframes[-1]
+    if target_distance(last.pose, first.pose,
+                       last.stretch, first.stretch) < WAY_BACK_DISTANCE:
+        return list(keyframes)
+    end = last.t
+    back = [Keyframe(t=round(2 * end - k.t, 4), pose=dict(k.pose), stretch=k.stretch)
+            for k in reversed(keyframes[:-1])]
+    if (len(keyframes) + len(back) > MAX_KEYFRAMES
+            or back[-1].t > MAX_CLIP_DURATION):
+        return list(keyframes)
+    return list(keyframes) + back
 
 
 def match(prompt_lower: str) -> tuple[str, list[Keyframe], bool] | None:

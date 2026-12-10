@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import threading
 from abc import ABC, abstractmethod
+import math
+from dataclasses import replace
 from typing import Callable, Iterator
 
+from rewards import full_pose, key_frames, match_to
 from schemas import Clip, Episode, ProviderError, Rig, TrainConfig
 
 #: progress(fraction 0..1, message shown to the user)
@@ -50,6 +53,21 @@ class Rigger(ABC):
             "That model has no skeleton, and I can't add one right now. Try "
             "a rigged GLB, or draw your character instead!",
             detail=f"{type(self).__name__} cannot rig an uploaded GLB")
+
+    def move_joints(self, source_id: str, positions: dict[str, list[float]],
+                    progress: Progress, *, undo: bool = False) -> Rig:
+        """Move joints of a rig this rigger built, by hand, and re-rig it.
+
+        `source_id` is the Rig's; `positions` maps the rigger's own joint
+        names to [x, y, z] in the rigged model's space. With `undo`, put the
+        joints from before the last move back instead.
+
+        Optional: a rigger that can't keeps this default.
+        """
+        raise ProviderError(
+            "This avatar's joints can't be moved. Only avatars made by the "
+            "avatar builder can.",
+            detail=f"{type(self).__name__} cannot move joints")
 
 
 class Poser(ABC):
@@ -85,3 +103,49 @@ class Trainer(ABC):
         Score with rewards.reward() so that the reward sliders in the UI keep
         meaning what they say.
         """
+
+    #: (goal, goal_stretch, episodes, start_pose, start_stretch, stop) ->
+    #: Episodes numbered 1..episodes, `match` measured against that goal.
+    PoseTrainer = Callable[..., Iterator[Episode]]
+
+    @staticmethod
+    def each_key_pose(target: Clip, cfg: TrainConfig, stop: threading.Event,
+                      train_pose: "Trainer.PoseTrainer") -> Iterator[Episode]:
+        """Train towards each of the target's key poses in turn.
+
+        A squash then a stretch has two key poses (rewards.key_frames); a
+        trainer that learned only one would drop the other. This splits
+        cfg.episodes between them and runs `train_pose` on each, then
+        renumbers its episodes into one run: `key`/`keys` say which key pose
+        is being learned, `key_match` is the match to it, and `match` is the
+        average over every key pose (the best each has reached so far, or
+        where it starts), so the curve keeps climbing. A move with one key
+        pose is a single call, exactly as before.
+        """
+        rest = cfg.rest_pose
+        keys = key_frames(target, rest)[:max(1, cfg.episodes)]
+        starts = []
+        for i, (_t, goal, goal_stretch) in enumerate(keys):
+            given = (cfg.start_keys or [])[i:i + 1]
+            pose = full_pose(given[0]["pose"] if given else cfg.start_pose or {}, rest)
+            stretch = given[0]["stretch"] if given else cfg.start_stretch
+            starts.append((pose, stretch))
+        reached = [match_to(pose, stretch, goal, goal_stretch, rest)
+                   for (pose, stretch), (_t, goal, goal_stretch) in zip(starts, keys)]
+
+        share, extra = divmod(cfg.episodes, len(keys))
+        offset, best = 0, -math.inf
+        for key, ((_t, goal, goal_stretch), (pose, stretch)) in enumerate(zip(keys, starts)):
+            episodes = share + (1 if key < extra else 0)
+            last_key = key == len(keys) - 1
+            for ep in train_pose(goal, goal_stretch, episodes, pose, stretch, stop):
+                reached[key] = max(reached[key], ep.match)
+                best = max(best, ep.best_reward)
+                stopped = ep.done and ep.note == "Stopped"
+                yield replace(ep, episode=offset + ep.episode, best_reward=best,
+                              key=key, keys=len(keys), key_match=ep.match,
+                              match=sum(reached) / len(reached),
+                              done=ep.done and (last_key or stopped))
+                if stopped:
+                    return
+            offset += episodes

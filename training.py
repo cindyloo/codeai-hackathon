@@ -15,6 +15,7 @@ import traceback
 from typing import Any, Iterator
 
 import config
+import export
 from logs import log
 from schemas import (
     Clip,
@@ -41,6 +42,8 @@ class TrainingRun:
         self.id = new_id("run")
         self.avatar_id = avatar_id
         self.target_clip = target_clip
+        # The poses it learns, one after another; see export.key_timing.
+        self.key_timing = export.key_timing(target_clip, cfg.rest_pose)
         self.cfg = cfg
         # Rounds of practice: 1 for a fresh start, one more each time a child
         # keeps training from an earlier round.
@@ -168,6 +171,7 @@ class TrainingRun:
             yield from batch
 
     def to_json(self) -> dict[str, Any]:
+        key_poses, loop_seconds = self.key_timing
         return {
             "id": self.id,
             "avatar_id": self.avatar_id,
@@ -180,4 +184,9 @@ class TrainingRun:
             "target_clip_id": self.target_clip.id,
             "continued_from": self.continued_from,
             "round": self.round,
+            # The poses being learned, one after another, and the loop they
+            # play in once learned; see export.key_timing.
+            "key_poses": [{"t": t, "pose": pose, "stretch": stretch}
+                          for t, pose, stretch in key_poses],
+            "loop_seconds": loop_seconds,
         }

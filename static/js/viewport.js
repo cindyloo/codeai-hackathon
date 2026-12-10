@@ -16,6 +16,10 @@ import { performableClip, samplePose, sampleStretch } from "./pose.js";
 
 const BODY_COLOUR = 0x6c5ce7;
 const GHOST_COLOUR = 0xb6c2e1;
+//: Joint dots when moving joints by hand: waiting, being dragged, moved.
+const JOINT_DOT_COLOUR = 0x2f6bff;
+const JOINT_DOT_ACTIVE = 0xffb020;
+const JOINT_DOT_MOVED = 0xff4f7b;
 const HEAT_COLD = new THREE.Color(0x23c48a); // on target
 const HEAT_HOT = new THREE.Color(0xff6b6b);  // way off
 
@@ -254,6 +258,10 @@ export class Viewport {
 
   /** Replace whatever is on screen with this rig. */
   async setRig(rig) {
+    this.stopJointEdit();
+    // How the avatar stands when nothing moves it; bones a pose leaves out
+    // are here (Avatar.rest_pose). Without one, the T-pose.
+    this.restPose = rig.rest_pose || null;
     this.root.clear();
     this.root.position.set(0, this.renderMode ? 0 : 0.75, 0);
     this.root.scale.setScalar(1);
@@ -292,6 +300,7 @@ export class Viewport {
     }
 
     if (this.renderMode) this.#frameRig();
+    this.applyPose({});
   }
 
   /**
@@ -635,6 +644,9 @@ export class Viewport {
   /** Apply a pose (bone name -> quaternion) to the main figure. */
   applyPose(pose, target = this.bones) {
     if (!pose) return;
+    // Every bone, so one a pose leaves out stands at rest rather than
+    // staying wherever the last pose put it.
+    if (this.restPose) pose = { ...this.restPose, ...pose };
     if (this.bindWorld && target === this.bones) {
       this.#applyPoseGlb(pose, this.bones, this.bindWorld);
       return;
@@ -740,6 +752,7 @@ export class Viewport {
     if (!this.ghostGroup) return;
     this.ghostGroup.visible = Boolean(pose);
     if (!pose) return;
+    if (this.restPose) pose = { ...this.restPose, ...pose };
     if (this.ghostBindWorld) {
       this.#applyPoseGlb(pose, this.ghostBones, this.ghostBindWorld);
     } else {
@@ -753,13 +766,16 @@ export class Viewport {
 
   /** Play a clip on a loop. Pass null to stop. */
   playClip(clip) {
-    clip = performableClip(clip);
+    clip = performableClip(clip, this.restPose);
     this.clip = clip;
     this.playing = Boolean(clip);
     this.clock.start();
     this.elapsed = 0;
     if (clip) this.#showClipAt(0);
-    else this.setStretch(0);
+    else {
+      this.setStretch(0);
+      this.applyPose({});
+    }
   }
 
   /** Show the current clip's pose and stretch at `seconds`. */
@@ -893,6 +909,177 @@ export class Viewport {
     }
   }
 
+  // -- moving joints by hand ---------------------------------------------
+
+  /**
+   * Show every joint of a GLB rig as a dot that can be dragged, with lines
+   * to its parent, on a see-through body. The figure holds its rest pose:
+   * joint positions are only meaningful at bind. Dragging moves the dot,
+   * not the bone (a bone moved at bind would just drag the skin with it);
+   * jointMoves() reads where the dots were dropped, and the server rebuilds
+   * the rig around them. Returns false for a figure with no GLB.
+   */
+  startJointEdit(onChange = () => {}) {
+    if (!this.glbGroup || this.jointEdit) return Boolean(this.jointEdit);
+    this.playClip(null);
+    this.applyPose(Object.fromEntries(Object.keys(this.bones).map((b) => [b, [0, 0, 0, 1]])));
+    this.glbGroup.updateMatrixWorld(true);
+
+    const box = new THREE.Box3().setFromObject(this.glbGroup);
+    const radius = Math.max(box.max.y - box.min.y, 1e-3) * 0.022;
+    const geometry = new THREE.SphereGeometry(radius, 16, 12);
+    const layer = new THREE.Group();
+    layer.renderOrder = 999;
+    const dots = [];
+    this.glbGroup.traverse((node) => {
+      if (!node.isBone) return;
+      const dot = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+        color: JOINT_DOT_COLOUR, depthTest: false, transparent: true }));
+      dot.renderOrder = 1000;
+      dot.position.copy(node.getWorldPosition(new THREE.Vector3()));
+      dot.userData = { bone: node, home: dot.position.clone() };
+      layer.add(dot);
+      dots.push(dot);
+    });
+    const byBone = new Map(dots.map((d) => [d.userData.bone, d]));
+    const lines = [];
+    for (const dot of dots) {
+      const parent = byBone.get(dot.userData.bone.parent);
+      if (!parent) continue;
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([parent.position, dot.position]),
+        new THREE.LineBasicMaterial({ color: JOINT_DOT_COLOUR, depthTest: false,
+                                      transparent: true, opacity: 0.7 }));
+      line.renderOrder = 999;
+      line.userData = { from: parent, to: dot };
+      layer.add(line);
+      lines.push(line);
+    }
+    this.scene.add(layer);
+
+    // See-through, so joints inside the body can be seen and grabbed.
+    const faded = [];
+    this.glbGroup.traverse((node) => {
+      if (!node.isMesh) return;
+      for (const material of [node.material].flat()) {
+        faded.push([material, material.transparent, material.opacity, material.depthWrite]);
+        material.transparent = true;
+        material.opacity = 0.35;
+        material.depthWrite = false;
+      }
+    });
+
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    const plane = new THREE.Plane();
+    const hit = new THREE.Vector3();
+    let dragging = null;
+    const aim = (event) => {
+      const rect = this.canvas.getBoundingClientRect();
+      pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1,
+                  -((event.clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(pointer, this.camera);
+    };
+    const redraw = () => {
+      for (const line of lines) {
+        line.geometry.setFromPoints([line.userData.from.position, line.userData.to.position]);
+      }
+    };
+    const down = (event) => {
+      aim(event);
+      const [first] = raycaster.intersectObjects(dots, false);
+      if (!first) return;
+      dragging = first.object;
+      // Drag in the plane facing the camera, through the joint: it moves
+      // the way the pointer does; turn the model to move it in depth.
+      plane.setFromNormalAndCoplanarPoint(
+        this.camera.getWorldDirection(new THREE.Vector3()), dragging.position);
+      dragging.material.color.setHex(JOINT_DOT_ACTIVE);
+      if (this.controls) this.controls.enabled = false;
+      this.canvas.setPointerCapture?.(event.pointerId);
+      event.preventDefault();
+    };
+    const move = (event) => {
+      aim(event);
+      if (!dragging) {
+        const over = raycaster.intersectObjects(dots, false).length > 0;
+        this.canvas.style.cursor = over ? "grab" : "";
+        return;
+      }
+      if (raycaster.ray.intersectPlane(plane, hit)) {
+        dragging.position.copy(hit);
+        redraw();
+        onChange(this.jointMoves());
+      }
+    };
+    const up = () => {
+      if (!dragging) return;
+      const moved = dragging.position.distanceTo(dragging.userData.home) > 1e-4;
+      dragging.material.color.setHex(moved ? JOINT_DOT_MOVED : JOINT_DOT_COLOUR);
+      dragging = null;
+      if (this.controls) this.controls.enabled = true;
+    };
+    this.canvas.addEventListener("pointerdown", down);
+    this.canvas.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+
+    this.jointEdit = {
+      dots, layer, geometry, faded,
+      reset: () => {
+        for (const dot of dots) {
+          dot.position.copy(dot.userData.home);
+          dot.material.color.setHex(JOINT_DOT_COLOUR);
+        }
+        redraw();
+        onChange(this.jointMoves());
+      },
+      detach: () => {
+        this.canvas.removeEventListener("pointerdown", down);
+        this.canvas.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        this.canvas.style.cursor = "";
+        if (this.controls) this.controls.enabled = true;
+      },
+    };
+    return true;
+  }
+
+  /**
+   * Joints dragged away from where they were, as { name: [x, y, z] } in the
+   * GLB's own model space — what the server needs to rebuild the rig.
+   */
+  jointMoves() {
+    const moves = {};
+    if (!this.jointEdit) return moves;
+    for (const dot of this.jointEdit.dots) {
+      if (dot.position.distanceTo(dot.userData.home) <= 1e-4) continue;
+      const local = this.glbGroup.worldToLocal(dot.position.clone());
+      moves[dot.userData.bone.name] = local.toArray().map((v) => Math.round(v * 1e4) / 1e4);
+    }
+    return moves;
+  }
+
+  /** Put every dragged joint back where it was. */
+  resetJointMoves() {
+    this.jointEdit?.reset();
+  }
+
+  stopJointEdit() {
+    const edit = this.jointEdit;
+    if (!edit) return;
+    edit.detach();
+    this.scene.remove(edit.layer);
+    edit.geometry.dispose();
+    edit.layer.traverse((node) => {
+      if (node.isLine) node.geometry.dispose();
+      node.material?.dispose();
+    });
+    for (const [material, transparent, opacity, depthWrite] of edit.faded) {
+      Object.assign(material, { transparent, opacity, depthWrite });
+    }
+    this.jointEdit = null;
+  }
+
   // -- loop ------------------------------------------------------------
 
   #animate = () => {
@@ -919,6 +1106,7 @@ export class Viewport {
   };
 
   dispose() {
+    this.stopJointEdit();
     this.disposed = true;
     cancelAnimationFrame(this.animationFrame);
     this.resizeObserver?.disconnect();

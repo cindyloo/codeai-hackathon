@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 import config
@@ -128,6 +128,22 @@ _REMOTE_JOINT_ALIASES: dict[str, str] = {
     "joint_wing_mid_right": "R_elbow",
     "joint_wing_tip_right": "R_hand",
 
+    # A four-legged animal: its front legs drive the arm bones (hip, knee and
+    # foot as shoulder, elbow and hand) and its back legs the leg bones, so
+    # the arm sliders move the front legs and the leg sliders the back ones.
+    "joint_front_hip_left": "L_shoulder",
+    "joint_front_knee_left": "L_elbow",
+    "joint_front_foot_left": "L_hand",
+    "joint_front_hip_right": "R_shoulder",
+    "joint_front_knee_right": "R_elbow",
+    "joint_front_foot_right": "R_hand",
+    "joint_rear_hip_left": "L_hip",
+    "joint_rear_knee_left": "L_knee",
+    "joint_rear_foot_left": "L_foot",
+    "joint_rear_hip_right": "R_hip",
+    "joint_rear_knee_right": "R_knee",
+    "joint_rear_foot_right": "R_foot",
+
     # seg_server adds a tail to fish and birds from the mesh (add_tail).
     "joint_tail_base": "tail",
     "joint_tail": "tail",
@@ -148,6 +164,60 @@ def _glb_node_names(glb: bytes) -> list[str]:
         return []
 
 
+#: asset.extras key for the seg_server classify_id a rig was built from.
+SEG_SERVER_ID_KEY = "seg_server_id"
+
+
+def _keep_remote_name(node: dict, name: str) -> None:
+    """Remember a joint's seg_server name before it gets a contract name."""
+    extras = node.setdefault("extras", {})
+    if isinstance(extras, dict):
+        extras.setdefault("remote_name", name)
+
+
+def remote_joint_names(glb_bytes: bytes) -> dict[str, str]:
+    """Skin joint name in this GLB -> its seg_server name.
+
+    A joint renamed here recorded its seg_server name; one never renamed
+    (joint_chest, a dorsal fin) still has it. Empty if the GLB can't be read.
+    """
+    try:
+        length, kind = struct.unpack_from("<I4s", glb_bytes, 12)
+        if kind != _JSON_CHUNK:
+            return {}
+        document = json.loads(glb_bytes[20:20 + length].decode("utf-8"))
+    except (struct.error, ValueError, UnicodeDecodeError):
+        return {}
+    nodes = document.get("nodes") or []
+    names: dict[str, str] = {}
+    for skin in document.get("skins") or []:
+        for index in skin.get("joints") or []:
+            node = nodes[index] if isinstance(index, int) and 0 <= index < len(nodes) else {}
+            name = node.get("name") if isinstance(node, dict) else None
+            if not isinstance(name, str):
+                continue
+            extras = node.get("extras") if isinstance(node.get("extras"), dict) else {}
+            remote = extras.get("remote_name")
+            if isinstance(remote, str):
+                names[name] = remote
+            elif _normalise_joint_name(name).startswith("joint_"):
+                names[name] = name
+    return names
+
+
+def seg_server_id(glb_bytes: bytes) -> str:
+    """The seg_server classify_id a GLB was rigged from, or "" if unknown."""
+    try:
+        length, kind = struct.unpack_from("<I4s", glb_bytes, 12)
+        if kind != _JSON_CHUNK:
+            return ""
+        document = json.loads(glb_bytes[20:20 + length].decode("utf-8"))
+        value = document.get("asset", {}).get("extras", {}).get(SEG_SERVER_ID_KEY)
+    except (struct.error, ValueError, UnicodeDecodeError, AttributeError):
+        return ""
+    return value if isinstance(value, str) else ""
+
+
 class GlbError(ValueError):
     """The downloaded file is not a Teach-compatible binary glTF."""
 
@@ -156,11 +226,18 @@ def _normalise_joint_name(name: str) -> str:
     return name.strip().lower().replace("-", "_").replace(".", "_").replace(":", "_")
 
 
-def rewrite_glb_joint_names(glb_bytes: bytes, *, verify: bool = True) -> bytes:
+def rewrite_glb_joint_names(glb_bytes: bytes, *, verify: bool = True,
+                            source_id: str | None = None) -> bytes:
     """Rename remote skin joints and verify the Teach bone contract.
 
     The arm bones (``OPTIONAL_BONES``) may be absent. With ``verify=False``
     the joints are only renamed, for a caller that validates separately.
+
+    Each renamed joint keeps its seg_server name in ``extras.remote_name``,
+    and ``source_id`` (the seg_server classify_id) goes in
+    ``asset.extras.seg_server_id``: what moving a joint by hand needs to tell
+    seg_server which joint of which record. Both ride along in any GLB
+    exported from the avatar, so loading that file back keeps them.
 
     Only the JSON chunk is rebuilt. BIN and extension chunks are copied
     byte-for-byte and in their original order.
@@ -230,6 +307,7 @@ def rewrite_glb_joint_names(glb_bytes: bytes, *, verify: bool = True) -> bytes:
             replacement = _REMOTE_JOINT_ALIASES.get(
                 _normalise_joint_name(name))
             if replacement:
+                _keep_remote_name(node, name)
                 node["name"] = replacement
 
     # seg_server's flying skeleton has no pelvis: its body, legs and wings
@@ -239,6 +317,7 @@ def rewrite_glb_joint_names(glb_bytes: bytes, *, verify: bool = True) -> bytes:
         for node_index in joint_indices:
             name = nodes[node_index].get("name")
             if isinstance(name, str) and _normalise_joint_name(name) == "joint_root":
+                _keep_remote_name(nodes[node_index], name)
                 nodes[node_index]["name"] = "hips"
                 break
 
@@ -259,6 +338,10 @@ def rewrite_glb_joint_names(glb_bytes: bytes, *, verify: bool = True) -> bytes:
         raise GlbError(f"skin has duplicate contract bones: {names}")
     if verify and missing:
         raise GlbError(f"skin is missing contract bones: {', '.join(missing)}")
+
+    if source_id:
+        document.setdefault("asset", {}).setdefault("extras", {})[
+            SEG_SERVER_ID_KEY] = source_id
 
     json_payload = json.dumps(
         document, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
@@ -424,7 +507,7 @@ class RealRigger(Rigger):
         if cached is not None:
             cached = self._with_tail(encoded_id, cached, deadline, progress)
             progress(0.94, "Bringing your avatar home...")
-            rig = self._make_rig(cached)
+            rig = self._make_rig(cached, encoded_id)
             progress(0.99, "Your avatar is ready!")
             return rig
 
@@ -479,7 +562,8 @@ class RealRigger(Rigger):
                 "I couldn't find all the joints in that avatar. Try a clearer drawing?",
                 detail=f"infer_joints response had no joints: {joint_response!r}")
 
-        rig = self._make_rig(self._rig_and_download(classify_query, deadline, progress))
+        rig = self._make_rig(self._rig_and_download(classify_query, deadline, progress),
+                             classify_query.split("=", 1)[1])
         progress(0.99, "Your avatar is ready!")
         return rig
 
@@ -503,9 +587,10 @@ class RealRigger(Rigger):
         return self._request_bytes("GET", glb_url, deadline, _MAX_GLB_BYTES)
 
     @staticmethod
-    def _make_rig(downloaded: bytes) -> Rig:
+    def _make_rig(downloaded: bytes, encoded_id: str) -> Rig:
+        source_id = unquote(encoded_id)
         try:
-            glb_bytes = rewrite_glb_joint_names(downloaded)
+            glb_bytes = rewrite_glb_joint_names(downloaded, source_id=source_id)
         except GlbError as exc:
             raise ProviderError(
                 "The avatar came back muddled. Try that drawing again?",
@@ -516,7 +601,31 @@ class RealRigger(Rigger):
             skeleton=list(BONES),
             glb_bytes=glb_bytes,
             notes="I found a person and built a movable 3D avatar.",
+            source_id=source_id,
         )
+
+    def move_joints(self, source_id: str, positions: dict[str, list[float]],
+                    progress: Progress, *, undo: bool = False) -> Rig:
+        """Move joints of the rig seg_server built for `source_id`, re-rig.
+
+        `positions` maps seg_server joint names to [x, y, z] in the rigged
+        model's space. seg_server stores them (/joints/move) and rebuilds the
+        rig from them; with `undo`, it puts the joints before the last move
+        back instead.
+        """
+        deadline = self._start()
+        encoded_id = quote(source_id, safe="")
+        progress(0.05, "Putting the joints back..." if undo else "Moving the joints...")
+        self._request_json(
+            "POST", f"/joints/move?classify_id={encoded_id}"
+                    + ("&undo=true" if undo else ""),
+            deadline, json_body=None if undo else {"positions": positions})
+        # force: the stored rig is the one with the joints where they were.
+        downloaded = self._rig_and_download(
+            f"classify_id={encoded_id}&force=true", deadline, progress)
+        rig = self._make_rig(downloaded, encoded_id)
+        progress(0.99, "Your avatar's joints are moved!")
+        return rig
 
     def _classification_label(self, response: dict[str, Any]) -> str:
         humanoid = self._find_value(response, "is_humanoid", "humanoid")

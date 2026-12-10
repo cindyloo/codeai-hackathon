@@ -5,8 +5,8 @@
 
 import { computed, onBeforeUnmount, ref } from "vue";
 import { api } from "../api.js";
-import { characteristicPose, sequenceKeyframes } from "../pose.js";
-import { isModelClip, refreshBehaviours, state } from "../store.js";
+import { characteristicFrame, sequenceKeyframes } from "../pose.js";
+import { avatarRest, isModelClip, refreshBehaviours, state } from "../store.js";
 import { AvatarCanvas } from "./AvatarCanvas.js";
 import { RewardChart } from "./RewardChart.js";
 
@@ -31,6 +31,8 @@ export const StepTrain = {
     // and kept training from.
     const selectedRunId = ref(null);
     let closeStream = null;
+    // The last episode on each key pose of the current run, by key.
+    const keyEpisodes = ref([]);
 
     const attempts = computed(() =>
       state.attempts.filter((a) => a.clipId === state.activeClip?.id));
@@ -63,6 +65,11 @@ export const StepTrain = {
         round: run.value.round,
         continuedFrom: run.value.continued_from,
         last: latest.value,
+        // A move with several key poses learns each in turn: what it reached
+        // on each, and where they sit in the move.
+        keys: keyEpisodes.value.filter(Boolean),
+        keyPoses: run.value.key_poses || [],
+        loopSeconds: run.value.loop_seconds || 0,
       });
       selectedRunId.value = run.value.id;
     }
@@ -81,12 +88,23 @@ export const StepTrain = {
       }
     }
 
+    // The key poses of the move on screen: the live run's, or the picked
+    // round's. Before any training, just the move's most telling frame.
+    const keyPoses = computed(() =>
+      (running.value ? run.value?.key_poses : selected.value?.keyPoses) || []);
+    const targetFrame = computed(() =>
+      keyPoses.value[shown.value?.key || 0]
+        || characteristicFrame(state.activeClip, avatarRest()));
     const targetPose = computed(() =>
-      state.activeClip
-        ? characteristicPose(state.activeClip, state.schema.rest_pose)
-        : state.schema.rest_pose);
+      targetFrame.value?.pose || avatarRest());
+    // The target's squash/stretch, which the learner learns alongside the joints.
+    const targetStretch = computed(() => targetFrame.value?.stretch || 0);
+    const targetLabel = computed(() => keyPoses.value.length > 1
+      ? `Target: pose ${(shown.value?.key || 0) + 1} of ${keyPoses.value.length}`
+      : "Target");
 
-    const learnerPose = computed(() => shown.value?.pose || state.schema.rest_pose);
+    const learnerPose = computed(() => shown.value?.pose || avatarRest());
+    const learnerStretch = computed(() => shown.value?.stretch || 0);
     const jointHeat = computed(() => shown.value?.per_joint_error || null);
     const matchPercent = computed(() =>
       Math.round((shown.value?.match ?? 0) * 100));
@@ -107,6 +125,7 @@ export const StepTrain = {
       stopStream();
       history.value = [];
       latest.value = null;
+      keyEpisodes.value = [];
       error.value = null;
       saved.value = false;
       status.value = "running";
@@ -120,6 +139,7 @@ export const StepTrain = {
         closeStream = api.streamRun(run.value.id, {
           onEpisode(episode) {
             latest.value = episode;
+            keyEpisodes.value[episode.key || 0] = episode;
             // Thin the chart data on long runs — one point per pixel is plenty
             // and keeps the redraw cheap.
             const stride = Math.ceil(episodesTotal.value / 400);
@@ -173,6 +193,7 @@ export const StepTrain = {
       if (!shown.value) return;
       state.caughtPoses.push({
         pose: shown.value.pose,
+        stretch: shown.value.stretch || 0,
         reward: shown.value.reward,
         from: state.activeClip?.name || "",
       });
@@ -197,7 +218,8 @@ export const StepTrain = {
       name: sequenceName.value.trim() || "My learned dance",
       fps: 24,
       loop: true,
-      keyframes: sequenceKeyframes(state.caughtPoses.map((c) => c.pose)),
+      keyframes: sequenceKeyframes(state.caughtPoses.map((c) => c.pose),
+                                   state.caughtPoses.map((c) => c.stretch || 0)),
     }));
 
     // Previewing borrows the learner's canvas, so only while nothing is
@@ -219,6 +241,28 @@ export const StepTrain = {
       sequenceSaved.value = true;
     }
 
+    /** The picked round as a move: every key pose it learned, in time. */
+    function learnedClip(attempt) {
+      const name = `${state.activeClip.name} (learned)`;
+      const keys = attempt.keys?.length ? attempt.keys : [attempt.last];
+      const frame = (ep, t) => ({
+        t, pose: ep.pose, ...(ep.stretch ? { stretch: ep.stretch } : {}) });
+      if (keys.length === 1) {
+        return { name, fps: 24, keyframes: [frame(keys[0], 0)] };
+      }
+      // At the move's own timing; a round stopped part way, one a second.
+      const timed = keys.length === attempt.keyPoses.length;
+      const keyframes = keys.map((ep, i) =>
+        frame(ep, timed ? attempt.keyPoses[i].t : i));
+      keyframes.push(frame(keys[0], timed ? attempt.loopSeconds : keys.length));
+      return { name, fps: 24, loop: true, keyframes };
+    }
+
+    // Once a round with several key poses is done, the learner plays them.
+    const learnedPlayback = computed(() =>
+      !running.value && (selected.value?.keys?.length || 0) > 1
+        ? learnedClip(selected.value) : null);
+
     async function saveLearned() {
       // Save what the avatar actually LEARNED — a single pose it reached — as
       // distinct from the clip the model imagined. That difference is the point
@@ -228,11 +272,7 @@ export const StepTrain = {
         name: `${state.activeClip.name} (learned)`,
         trained: true,
         best_reward: selected.value.last.best_reward,
-        clip: {
-          name: `${state.activeClip.name} (learned)`,
-          fps: 24,
-          keyframes: [{ t: 0, pose: selected.value.last.pose }],
-        },
+        clip: learnedClip(selected.value),
       });
       await refreshBehaviours();
       saved.value = true;
@@ -249,7 +289,7 @@ export const StepTrain = {
       sequenceName, sequenceSaved, previewing, previewClip,
       catchPose, moveCaught, removeCaught, saveSequence,
       trainable, state, weights, episodesTotal, speed, history, latest, status, error, run,
-      targetPose, learnerPose, jointHeat, matchPercent, noReward, saved, glbUrl,
+      targetPose, targetStretch, targetLabel, learnedPlayback, learnerPose, learnerStretch, jointHeat, matchPercent, noReward, saved, glbUrl,
       start, stop, togglePause, changeSpeed, saveLearned,
       attempts, selected, bestAttempt, shown, gain, selectAttempt, removeAttempt,
       labels: state.schema.reward_labels,
@@ -276,7 +316,9 @@ export const StepTrain = {
       <template v-else>
         <div class="arena">
           <AvatarCanvas :rig="state.avatar.rig" :pose="targetPose"
-                        label="Target" />
+                        :stretch="targetStretch"
+                        :clip="learnedPlayback ? state.activeClip : null"
+                        :label="learnedPlayback ? 'Target, every pose' : targetLabel" />
           <div class="arena-meter">
             <div class="match-ring" :style="{ '--pct': matchPercent }">
               <span>{{ matchPercent }}%</span>
@@ -293,9 +335,10 @@ export const StepTrain = {
             <p v-if="shown?.note" class="note">{{ shown.note }}</p>
           </div>
           <AvatarCanvas :rig="state.avatar.rig" :pose="learnerPose"
-                        :clip="previewClip"
-                        :jointHeat="previewClip ? null : jointHeat"
-                        :label="previewClip ? 'Your sequence' : 'Learner'" />
+                        :stretch="learnerStretch" :clip="previewClip || learnedPlayback"
+                        :jointHeat="previewClip || learnedPlayback ? null : jointHeat"
+                        :label="previewClip ? 'Your sequence'
+                                : learnedPlayback ? 'Learned, every pose' : 'Learner'" />
         </div>
         <p class="muted legend">
           <i class="dot green"></i> joint is on target

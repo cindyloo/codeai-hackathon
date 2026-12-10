@@ -5,6 +5,7 @@ import { api } from "../api.js";
 import { addClip, goTo, isModelClip, refreshBehaviours, state } from "../store.js";
 import { AvatarCanvas } from "./AvatarCanvas.js";
 import { MoveBuilder } from "./MoveBuilder.js";
+import { JointEditor } from "./JointEditor.js";
 import { MoveCombiner } from "./MoveCombiner.js";
 
 const SUGGESTIONS = [
@@ -18,7 +19,7 @@ const SUGGESTIONS = [
 ];
 
 export const StepPose = {
-  components: { AvatarCanvas, MoveBuilder, MoveCombiner },
+  components: { AvatarCanvas, JointEditor, MoveBuilder, MoveCombiner },
   setup() {
     const prompt = ref("waves arms in the air");
     const busy = ref(false);
@@ -28,9 +29,12 @@ export const StepPose = {
     const saved = ref(null);
     // Building a move by hand ("build") or combining moves ("combine") takes
     // over the canvas: the sliders' live pose, the captured poses played, or
-    // the combination as it's put together.
+    // the combination as it's put together. Moving joints ("joints") turns
+    // it into dots to drag.
     const mode = ref("");
-    const building = computed(() => Boolean(mode.value));
+    const building = computed(() => mode.value === "build" || mode.value === "combine");
+    const jointMoves = ref({});
+    const jointCanvas = ref(null);
     const builderPreview = ref({ pose: null, clip: null });
 
     async function generate() {
@@ -66,6 +70,8 @@ export const StepPose = {
     return {
       prompt, busy, progress, message, error, state, saved, fromModel,
       SUGGESTIONS, generate, saveAsBehaviour, goTo, building, builderPreview, mode,
+      jointMoves, jointCanvas,
+      resetJoints: () => jointCanvas.value?.resetJointMoves(),
       select: (clip) => { mode.value = ""; state.activeClip = clip; },
       open: (which) => {
         builderPreview.value = { pose: null, clip: null };
@@ -114,7 +120,13 @@ export const StepPose = {
                     :disabled="state.clips.length < 1" @click="open('combine')">
               {{ mode === 'combine' ? 'Close the combiner' : 'Combine moves' }}
             </button>
+            <button v-if="state.avatar.rig.format === 'glb'" class="ghost"
+                    :class="{ active: mode === 'joints' }" @click="open('joints')">
+              {{ mode === 'joints' ? 'Done moving joints' : 'Move joints' }}
+            </button>
           </div>
+          <JointEditor v-if="mode === 'joints'" :moves="jointMoves"
+                       @reset="resetJoints" />
           <MoveBuilder v-if="mode === 'build'"
                        @preview="builderPreview = $event"
                        @saved="builderSaved" />
@@ -149,14 +161,22 @@ export const StepPose = {
         </div>
 
         <div class="panel">
-          <AvatarCanvas v-if="building" :rig="state.avatar.rig"
+          <AvatarCanvas v-if="mode === 'joints'" ref="jointCanvas" :rig="state.avatar.rig"
+                        :editJoints="Boolean(state.avatar.rig.joints_movable)"
+                        @jointMoves="jointMoves = $event"
+                        label="Joints" />
+          <AvatarCanvas v-else-if="building" :rig="state.avatar.rig"
                         :pose="builderPreview.pose" :stretch="builderPreview.stretch || 0"
                         :clip="builderPreview.clip"
                         :label="mode === 'combine' ? (builderPreview.clip ? 'Combined' : 'Pick some moves')
                                : builderPreview.clip ? 'Your poses' : 'Sliders'" />
           <AvatarCanvas v-else :rig="state.avatar.rig" :clip="state.activeClip"
                         :label="state.activeClip ? state.activeClip.name : 'Waiting'" />
-          <p class="muted" v-if="mode === 'combine'">
+          <p class="muted" v-if="mode === 'joints'">
+            Blue dots are joints. Drag one to move it; moved ones turn pink.
+            Drag anywhere else to turn the model.
+          </p>
+          <p class="muted" v-else-if="mode === 'combine'">
             Each part of the body plays the move you picked for it, all at
             once. Try a tail wag with a fin flap at 2× speed.
           </p>

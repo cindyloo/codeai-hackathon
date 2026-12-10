@@ -22,12 +22,12 @@ from __future__ import annotations
 from typing import Any
 
 import gltf
+from rewards import full_pose, key_frames
 from schemas import (
     ARTICULATED_BONES,
     BONE_TREE,
     BONES,
     MIXAMO_BONE_MAP,
-    REST_POSE,
 )
 
 #: Bump when the shape of the exported document changes, so a consumer written
@@ -63,6 +63,61 @@ def final_pose(run) -> dict[str, list[float]]:
     return history[-1].pose
 
 
+def final_stretch(run) -> float:
+    """The squash/stretch the learner ended on, with final_pose."""
+    final_pose(run)  # the same "no episodes yet" error
+    return run._history[-1].stretch
+
+
+def key_timing(clip, rest=None) -> tuple[list[tuple[float, dict, float]], float]:
+    """The clip's key poses as the learned move plays them, and its loop.
+
+    Returns ([(t, pose, stretch)], seconds): each key pose at its own time in
+    the move, counted from the first, and how long one loop lasts, so the
+    learned move keeps the move's rhythm.
+    """
+    keys = key_frames(clip, rest)
+    first = keys[0][0]
+    timed = [(round(t - first, 3), pose, stretch) for t, pose, stretch in keys]
+    span = clip.keyframes[-1].t - clip.keyframes[0].t if clip.keyframes else 0.0
+    seconds = span if span > timed[-1][0] else timed[-1][0] + 1.0
+    return timed, round(seconds, 3)
+
+
+def final_keys(run) -> list[tuple[dict[str, list[float]], float]]:
+    """What the learner reached on each key pose, in order, as (pose, stretch).
+
+    The last episode spent on each one. A run stopped early has only the key
+    poses it got to.
+    """
+    final_pose(run)  # the same "no episodes yet" error
+    reached: dict[int, Any] = {}
+    for ep in run._history:
+        reached[ep.key] = ep
+    return [(reached[k].pose, reached[k].stretch) for k in sorted(reached)]
+
+
+def learned_keyframes(run) -> list[tuple[float, dict[str, list[float]], float]]:
+    """The learned move as (t, pose, stretch) keyframes, ready to bake.
+
+    One key pose eases out of the T-pose, holds, and eases back
+    (ANIMATION_TIMING). Several play one after another at the move's own
+    timing, then back to the first, so the loop doesn't snap.
+    """
+    reached = final_keys(run)
+    if len(reached) == 1:
+        pose, stretch = reached[0]
+        frames = {"start": (full_pose({}, run.cfg.rest_pose), 0.0), "end": (pose, stretch)}
+        return [(t, *frames[which]) for which, t in ANIMATION_TIMING]
+    timed, seconds = run.key_timing
+    frames = [(t, pose, stretch) for (t, _p, _s), (pose, stretch) in zip(timed, reached)]
+    if len(frames) < len(timed):
+        # Stopped part way: space what it reached evenly instead.
+        frames = [(float(i), pose, stretch) for i, (pose, stretch) in enumerate(reached)]
+        seconds = float(len(frames))
+    return frames + [(seconds, frames[0][1], frames[0][2])]
+
+
 def build_document(run, avatar, clip) -> dict[str, Any]:
     """The compact, LLM-ready description of what was learned."""
     end = final_pose(run)
@@ -85,12 +140,18 @@ def build_document(run, avatar, clip) -> dict[str, Any]:
 
         # The two ends of the animation the next step has to fill in.
         "poses": {
-            "start": {b: list(q) for b, q in REST_POSE.items()},
+            "start": {b: list(q) for b, q in full_pose({}, run.cfg.rest_pose).items()},
             "end": {b: list(q) for b, q in end.items()},
         },
-        "start_pose_note": ("T-pose: every bone at identity. This is both our "
-                            "rest pose and the GLB's bind pose, so the two "
-                            "skeletons agree at the start of any animation."),
+        # Whole-figure squash/stretch at each end (see Keyframe.stretch).
+        "stretches": {"start": 0.0, "end": final_stretch(run)},
+        # A move with several key poses learns each one; "end" is the last.
+        "key_poses": [{"pose": {b: list(q) for b, q in pose.items()},
+                       "stretch": stretch} for pose, stretch in final_keys(run)],
+        "start_pose_note": ("The avatar's resting pose (arms at its sides, "
+                            "for one with arms). Every pose is a rotation "
+                            "from the GLB's bind T-pose, where every bone is "
+                            "at identity."),
 
         # Why this pose — the intent an animator would want.
         "target": {
@@ -136,19 +197,20 @@ def _open_avatar_glb(avatar):
     return document, binary, bones
 
 
-def clip_keyframes(clip) -> list[tuple[float, dict[str, list[float]], float]]:
+def clip_keyframes(clip, rest=None) -> list[tuple[float, dict[str, list[float]], float]]:
     """A clip as (t, pose, stretch) animation keyframes, every bone filled in.
 
-    A single pose (what training saves) becomes T-pose -> pose -> hold ->
-    T-pose on ANIMATION_TIMING, as the browser plays it (performableClip in
-    pose.js); a clip of several poses keeps its own timing.
+    Bones a keyframe leaves out are at `rest`, the avatar's resting pose (the
+    T-pose without one). A single pose (what training saves) becomes rest ->
+    pose -> hold -> rest on ANIMATION_TIMING, as the browser plays it
+    (performableClip in pose.js); a clip of several poses keeps its own timing.
     """
     def full(pose):
-        return {**REST_POSE, **pose}
+        return full_pose(pose, rest)
 
     if len(clip.keyframes) == 1:
         only = clip.keyframes[0]
-        frames = {"start": (REST_POSE, 0.0), "end": (full(only.pose), only.stretch)}
+        frames = {"start": (full({}), 0.0), "end": (full(only.pose), only.stretch)}
         return [(t, *frames[which]) for which, t in ANIMATION_TIMING]
     return [(k.t, full(k.pose), k.stretch) for k in clip.keyframes]
 
@@ -184,7 +246,7 @@ def build_avatar_glb(avatar, behaviours) -> tuple[bytes, dict[str, Any]]:
 
     # Each new animation goes first, so bake last to first.
     for name, clip in reversed(baked):
-        frames = clip_keyframes(clip)
+        frames = clip_keyframes(clip, avatar.rest_pose)
         binary = gltf.add_pose_animation(
             document, binary, [(t, pose) for t, pose, _s in frames], bones,
             name=name, stretches=[s for _t, _p, s in frames], pivot=pivot)
@@ -217,12 +279,16 @@ def build_glb(run, avatar, clip) -> tuple[bytes, dict[str, Any]]:
     # Named as "Save what it learned" names it, so loading the file back
     # doesn't give two moves called "Walk" when the rig brought its own.
     name = f"{clip.name} (learned)"
-    keyframes = [(t, payload["poses"][which]) for which, t in ANIMATION_TIMING]
-    # A learned move never stretches, but a file that already has a stretch
-    # pivot gets told so, or it would play on in another move's stretch.
+    learned = learned_keyframes(run)
+    keyframes = [(t, pose) for t, pose, _s in learned]
+    stretches = [s for _t, _p, s in learned]
+    # A file that already has a stretch pivot drives it even when this move
+    # doesn't stretch, or it would play on in another move's stretch.
+    pivot = gltf.find_stretch_pivot(document)
+    if pivot is None and any(stretches):
+        pivot = gltf.ensure_stretch_pivot(document)
     binary = gltf.add_pose_animation(document, binary, keyframes, bones,
-                                     name=name,
-                                     pivot=gltf.find_stretch_pivot(document))
+                                     name=name, stretches=stretches, pivot=pivot)
 
     # Record what actually moved. A rig missing bones still exports, but the
     # consumer should be able to tell which joints were driven and which were
@@ -235,10 +301,16 @@ def build_glb(run, avatar, clip) -> tuple[bytes, dict[str, Any]]:
     payload["unmapped_bones"] = [b for b in BONES if b not in bones]
     payload["bone_aliases"] = {"mixamo": dict(MIXAMO_BONE_MAP)}
     payload["posed"] = "start"
+    if len(learned) == len(ANIMATION_TIMING) and len(payload["key_poses"]) == 1:
+        described = [{"t": t, "pose": which} for which, t in ANIMATION_TIMING]
+    else:
+        count = len(learned) - 1
+        described = [{"t": t, "pose": f"key_poses[{i % count}]"}
+                     for i, (t, _p, _s) in enumerate(learned)]
     payload["animation"] = {
         "name": name,
-        "duration": ANIMATION_TIMING[-1][1],
-        "keyframes": [{"t": t, "pose": which} for which, t in ANIMATION_TIMING],
+        "duration": learned[-1][0],
+        "keyframes": described,
     }
 
     gltf.attach_extras(document, payload)

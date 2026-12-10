@@ -27,14 +27,24 @@ def client():
         yield test_client
 
 
-def _final(clip, *, seed, start_pose=None, episodes=300):
+def _final(clip, *, seed, start_pose=None, episodes=300, start_keys=None):
     last = None
     for last in MockTrainer().train(
             None, clip, TrainConfig(episodes=episodes, seed=seed,
-                                    start_pose=start_pose),
+                                    start_pose=start_pose, start_keys=start_keys),
             threading.Event()):
         pass
     return last
+
+
+def _round(clip, *, seed, start_keys=None):
+    """One round, and where each of its key poses ended, to carry on from."""
+    reached = {}
+    for ep in MockTrainer().train(
+            None, clip, TrainConfig(episodes=300, seed=seed, start_keys=start_keys),
+            threading.Event()):
+        reached[ep.key] = {"pose": ep.pose, "stretch": ep.stretch}
+    return ep, [reached[k] for k in sorted(reached)]
 
 
 def test_a_round_starts_from_the_pose_it_is_given():
@@ -52,8 +62,7 @@ def test_keep_training_never_loses_match_with_the_default_rewards():
     for seed in range(1, 11):
         start, matches = None, []
         for r in range(3):
-            last = _final(clip, seed=seed * 10 + r, start_pose=start)
-            start = last.pose
+            last, start = _round(clip, seed=seed * 10 + r, start_keys=start)
             matches.append(last.match)
         assert matches == sorted(matches), f"seed {seed}: {matches}"
 
@@ -66,8 +75,7 @@ def test_more_rounds_get_closer_on_average():
     for seed in range(1, 16):
         start = None
         for r in range(3):
-            last = _final(clip, seed=seed * 10 + r, start_pose=start)
-            start = last.pose
+            last, start = _round(clip, seed=seed * 10 + r, start_keys=start)
             if r == 0:
                 one.append(last.match)
         three.append(last.match)

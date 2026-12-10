@@ -34,14 +34,16 @@ export function sequenceKeyframes(poses, stretches = []) {
 
 /**
  * A clip that visibly moves. A single pose (what training saves) is one
- * keyframe, which samples to a statue; play it as T-pose -> pose -> hold ->
- * T-pose instead, on a loop. Timing matches ANIMATION_TIMING in export.py so
- * the browser and the downloaded GLB perform the same move.
+ * keyframe, which samples to a statue; play it as rest -> pose -> hold ->
+ * rest instead, on a loop: `restPose` is the avatar's resting pose (the
+ * T-pose without one). Timing matches ANIMATION_TIMING in export.py so the
+ * browser and the downloaded GLB perform the same move.
  */
-export function performableClip(clip) {
+export function performableClip(clip, restPose = null) {
   if (clip?.keyframes?.length !== 1) return clip;
   const { pose, stretch = 0 } = clip.keyframes[0];
-  const rest = Object.fromEntries(Object.keys(pose).map((b) => [b, IDENTITY]));
+  const rest = Object.fromEntries(
+    Object.keys(pose).map((b) => [b, restPose?.[b] || IDENTITY]));
   return {
     ...clip,
     loop: true,
@@ -118,17 +120,26 @@ export function quatAngle(a, b) {
  * the one on screen.
  */
 export function characteristicPose(clip, restPose) {
-  if (!clip?.keyframes?.length) return { ...restPose };
+  return characteristicFrame(clip, restPose)?.pose || { ...restPose };
+}
+
+/** That keyframe itself, so its stretch can come along; null for no frames. */
+export function characteristicFrame(clip, restPose) {
+  if (!clip?.keyframes?.length) return null;
   let best = clip.keyframes[0];
   let bestDistance = -1;
   for (const frame of clip.keyframes) {
-    const distance = poseDistance(frame.pose, restPose);
-    if (distance > bestDistance) {
+    // Bones a frame leaves out are at rest.
+    const distance = poseDistance({ ...restPose, ...frame.pose }, restPose);
+    // A move that only squashes is all rest poses: take its biggest stretch.
+    const moreStretch = distance === 0 && bestDistance === 0 &&
+      Math.abs(frame.stretch || 0) > Math.abs(best.stretch || 0);
+    if (distance > bestDistance || moreStretch) {
       bestDistance = distance;
       best = frame;
     }
   }
-  return best.pose;
+  return best;
 }
 
 /** Mirrors pose_distance() in rewards.py: half the mean error, half the worst. */
@@ -170,26 +181,44 @@ export function clipMoves(clip, { bones = [], stretch = false } = {}) {
 /**
  * Layer moves by body part into one move.
  *
- * `layers` is a list of { bones, clip, speed, stretch }: each layer's bones
- * come from its own clip, played at its own speed and looped; bones in no
- * layer stay at rest. A layer with `stretch` supplies the whole-body squash
- * and stretch instead. The result lasts one pass of the longest layer, so
- * shorter ones repeat inside it — a 0.5s flap over a 1s wag flaps twice —
- * and every layer is looped, so the combined move loops too.
+ * `layers` is a list of { bones, steps, stretch }: each layer's bones come
+ * from its own moves, `steps` = [{ clip, speed }], played one after another
+ * and looped; bones in no layer stay at rest. A layer with `stretch` supplies
+ * the whole-body squash and stretch instead, so a stretch then a squash makes
+ * a bounce. (A layer may give { clip, speed } in place of `steps`.) The result
+ * lasts one pass of the longest layer, so shorter ones repeat inside it — a
+ * 0.5s flap over a 1s wag flaps twice — and every layer is looped, so the
+ * combined move loops too.
  *
  * Returns keyframes for a clip, sampled at COMBINE_FPS.
  */
 export function combineClips(layers, restPose) {
   const active = layers
-    .filter((l) => l.clip)
     .map((l) => {
-      const speed = l.speed || 1;
-      const clip = { ...performableClip(l.clip), loop: true };
-      clip.duration = clipSeconds(l.clip);
-      return { ...l, speed, clip, seconds: clip.duration / speed };
+      const steps = (l.steps || [{ clip: l.clip, speed: l.speed }])
+        .filter((s) => s.clip)
+        .map((s) => {
+          const speed = s.speed || 1;
+          const clip = { ...performableClip(s.clip, restPose), loop: true };
+          clip.duration = clipSeconds(s.clip);
+          return { clip, speed, seconds: clip.duration / speed };
+        })
+        .filter((s) => s.seconds > 0);
+      return { ...l, steps, seconds: steps.reduce((sum, s) => sum + s.seconds, 0) };
     })
     .filter((l) => l.seconds > 0);
   if (!active.length) return [];
+
+  /** The step playing at layer time `t`, and how far into it (its own time). */
+  const stepAt = (layer, t) => {
+    let local = t % layer.seconds;
+    for (const step of layer.steps) {
+      if (local < step.seconds || step === layer.steps.at(-1)) {
+        return [step.clip, Math.min(local, step.seconds) * step.speed];
+      }
+      local -= step.seconds;
+    }
+  };
 
   const seconds = Math.min(Math.max(...active.map((l) => l.seconds)), MAX_SECONDS);
   const count = Math.min(Math.round(seconds * COMBINE_FPS) + 1, MAX_KEYFRAMES);
@@ -199,13 +228,13 @@ export function combineClips(layers, restPose) {
     const pose = { ...restPose };
     let stretch = 0;
     for (const layer of active) {
-      const local = t * layer.speed;
+      const [clip, local] = stepAt(layer, t);
       if (layer.stretch) {
-        stretch = sampleStretch(layer.clip, local);
+        stretch = sampleStretch(clip, local);
         continue;
       }
-      const sampled = samplePose(layer.clip, local);
-      for (const bone of layer.bones) pose[bone] = sampled[bone] || IDENTITY;
+      const sampled = samplePose(clip, local);
+      for (const bone of layer.bones) pose[bone] = sampled[bone] || restPose[bone] || IDENTITY;
     }
     const frame = { t: Math.round(t * 1000) / 1000, pose };
     if (Math.abs(stretch) > 1e-4) frame.stretch = Math.round(stretch * 1000) / 1000;

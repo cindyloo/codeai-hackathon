@@ -163,3 +163,76 @@ def test_a_learned_single_pose_keeps_its_stretch_through_the_hold(client):
     from schemas import Clip
     clip = Clip(name="Tall", keyframes=[Keyframe(t=0, pose={}, stretch=0.3)])
     assert [s for _t, _p, s in export.clip_keyframes(clip)] == [0.0, 0.3, 0.3, 0.0]
+
+
+# -- training ------------------------------------------------------------------
+
+def _squash_clip(peak=-0.4):
+    from schemas import Clip
+    return Clip(name="Squash", keyframes=[
+        Keyframe(t=0, pose={}), Keyframe(t=0.5, pose={}, stretch=peak),
+        Keyframe(t=1, pose={})])
+
+
+def _episodes(clip, **cfg):
+    import threading
+    from providers.mock.training import MockTrainer
+    from schemas import TrainConfig
+    return list(MockTrainer().train(None, clip, TrainConfig(seed=3, **cfg),
+                                    threading.Event()))
+
+
+def test_a_squash_is_the_target_of_a_squash_only_move():
+    from rewards import characteristic_frame
+    from schemas import REST_POSE
+    pose, stretch = characteristic_frame(_squash_clip())
+    assert (pose, stretch) == (REST_POSE, -0.4)
+
+
+def test_a_squash_only_move_is_not_already_matched():
+    # Its target pose is the T-pose, so before stretch counted it was 100%
+    # before training even began.
+    episodes = _episodes(_squash_clip())
+    assert episodes[0].match < 0.5
+    assert episodes[-1].match > 0.9
+    assert episodes[-1].stretch == pytest.approx(-0.4, abs=0.05)
+
+
+def test_a_move_without_stretch_is_learned_without_any():
+    from providers.mock.posing import MockPoser
+    clip = MockPoser().pose("arms in the air", None, lambda *_: None)
+    assert all(e.stretch == 0 for e in _episodes(clip))
+
+
+def test_keep_training_carries_on_from_the_stretch_reached():
+    first = _episodes(_squash_clip(), episodes=20)[-1]
+    again = _episodes(_squash_clip(), episodes=1, start_pose=first.pose,
+                      start_stretch=first.stretch)[0]
+    assert again.stretch == pytest.approx(first.stretch, abs=0.1)
+
+
+def test_the_learned_squash_goes_into_the_exported_glb(client):
+    import time
+    avatar = _sideload(client, FIXTURE.read_bytes())
+    clip = client.post("/api/clips", json={
+        "name": "Squash", "fps": 24, "loop": True,
+        "keyframes": [{"t": 0, "pose": {}}, {"t": 0.5, "pose": {}, "stretch": -0.4}],
+    }).get_json()
+    run = client.post("/api/training/runs", json={
+        "avatar_id": avatar["id"], "target_clip_id": clip["id"],
+        "config": {"episodes": 200, "seed": 3}, "speed": 50}).get_json()
+    for _ in range(500):
+        if client.get(f"/api/training/runs/{run['id']}").get_json()["status"] != "running":
+            break
+        time.sleep(0.02)
+
+    response = client.get(f"/api/training/runs/{run['id']}/export.glb")
+    assert response.status_code == 200, response.get_json()
+    document, binary = gltf.read_glb(response.data)
+    pivot = gltf.find_stretch_pivot(document)
+    [learned] = [a for a in document["animations"] if a["name"] == "Squash (learned)"]
+    [channel] = [c for c in learned["channels"] if c["target"]["node"] == pivot]
+    heights = [v[1] for v in gltf._read_accessor(
+        document, binary, learned["samplers"][channel["sampler"]]["output"])]
+    assert heights[0] == pytest.approx(1.0)
+    assert min(heights) == pytest.approx(0.6, abs=0.06)

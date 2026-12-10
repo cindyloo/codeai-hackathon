@@ -69,6 +69,20 @@ Bone name → local rotation relative to rest, quaternion `[x, y, z, w]`.
 
 Rotating an arm about X has no effect; the arm lies along the X axis.
 
+### Resting pose
+
+The rig binds in a T-pose, and every pose is a rotation from it. An avatar
+also has a **resting pose**, `Avatar.rest_pose`, served as `rig.rest_pose`
+(every bone): how it stands when nothing moves it. By default a character
+with arms holds them down at its sides (`pose_library.default_rest_pose`,
+shoulders ±70° about Z); fish fins and wings, known by their seg_server
+joint names, stay spread. `PUT /api/avatars/<id>/rest_pose` sets another.
+
+A bone a keyframe leaves out is at the resting pose, not the T-pose — on
+screen, in training targets, and in exported GLBs (`rewards.full_pose`).
+Training starts from it and measures `match` from it
+(`TrainConfig.rest_pose`, set by the server).
+
 ### Squash and stretch
 
 A keyframe may also carry `stretch`, a whole-figure squash and stretch as a
@@ -178,6 +192,7 @@ One per training episode, streamed over SSE.
 ```json
 { "episode": 47, "reward": 0.68, "best_reward": 0.71, "match": 0.55,
   "exploration": 0.32, "pose": {}, "per_joint_error": { "L_shoulder": 0.12 },
+  "stretch": 0.0, "key": 0, "keys": 1, "key_match": 0.55,
   "done": false, "note": "New best!" }
 ```
 
@@ -188,6 +203,23 @@ One per training episode, streamed over SSE.
 | `match` | distance to target, 0 at the starting pose, 1 at the target |
 | `per_joint_error` | 0..1 per articulated bone; drives the joint heat colours |
 | `exploration` | 0..1, how large the random changes currently are |
+| `stretch` | the learner's squash/stretch with `pose` |
+| `key`, `keys` | which key pose is being learned (0-based), out of how many |
+| `key_match` | match to that key pose; `match` is the average over all of them |
+
+A move can have several **key poses** (`rewards.key_frames`): a squash then a
+stretch has two, a walk has a stride on each leg. They are the frames where
+the move is furthest out, skipping ones that are nearly a pose already chosen,
+at most four. Trainers learn each in turn — `Trainer.each_key_pose` splits the
+episodes between them and numbers them as one run — and the learned move
+plays every one at the move's own timing. The run's JSON lists them as
+`key_poses` (`t` from the first) with `loop_seconds`. A move with one key pose
+trains exactly as a single target. Stretch is learned alongside the joints:
+`pose_match` and `match` count a missed stretch through
+`rewards.target_distance`, so a move that only squashes starts at 0%, not
+100%. A trainer only needs to search stretch when the target has one. When a
+round continues, `TrainConfig.start_keys` gives where each key pose ended
+(`start_pose`/`start_stretch` start any it doesn't cover).
 
 `reward` and `match` differ whenever the weights reward something other than
 copying the target.
@@ -284,6 +316,9 @@ once, server-side, and have the viewport apply what it is handed.
 ```python
 class Rigger(ABC):                                    # phase 1
     def rig(self, image_bytes: bytes, mime: str, progress) -> Rig: ...
+    # optional: re-rig with joints moved by hand; Rig.source_id says which rig
+    def move_joints(self, source_id: str, positions: dict, progress,
+                    *, undo: bool = False) -> Rig: ...
 
 class Poser(ABC):                                     # phase 2
     def pose(self, prompt: str, rig: Rig, progress) -> Clip: ...
@@ -306,7 +341,8 @@ All checked by `tests/test_contract.py`.
 6. Trainers do not sleep — the server paces the stream.
 7. Posers are deterministic: same prompt, same clip. Pin temperature to 0 or
    cache by prompt.
-8. Score with `rewards.reward()`; the UI sliders are labelled with its terms.
+8. Score with `rewards.reward()`, passing `stretch`/`target_stretch`; the UI
+   sliders are labelled with its terms.
 
 ## Swapping in a real provider
 
@@ -337,7 +373,9 @@ PROVIDER_POSING=real flask --app app run
 | GET | `/api/avatars/<id>/image` | the rendered image supplied to rigging |
 | GET | `/api/avatars/<id>/glb` | GLB bytes when `format == "glb"` |
 | POST | `/api/avatars/<id>/tpose` | job → forward-facing, T-pose, transparent PNG, built from the image supplied to rigging |
-| POST | `/api/avatars/<id>/poses` | `{prompt}` → job → clip |
+| POST | `/api/avatars/<id>/poses` | `{prompt}` → job → clip; a move that ends away from its start gets its way back added (`pose_library.with_way_back`) |
+| PUT | `/api/avatars/<id>/rest_pose` | `{pose}` or `{default: true}` → the avatar with its new resting pose |
+| POST | `/api/avatars/<id>/joints` | `{positions: {joint: [x, y, z]}}` (GLB joint names, model space at rest) or `{undo: true}` → job → avatar re-rigged with its joints moved; 409 unless `rig.joints_movable` |
 | GET | `/api/clips/<id>` | a clip |
 | GET | `/api/jobs/<id>` | `{status, progress, message, result, error}` |
 | POST | `/api/training/runs` | `{avatar_id, target_clip_id, config, speed}` |

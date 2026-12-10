@@ -581,7 +581,7 @@ _COMPONENTS = {
     5122: ("h", lambda v: max(v / 32767.0, -1.0)),
     5123: ("H", lambda v: v / 65535.0),
 }
-_WIDTH = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}
+_WIDTH = {"SCALAR": 1, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 
 #: Sampling rate for imported clips. Plenty for the viewport's slerp, and
 #: keeps a 20s clip inside the contract's keyframe limit.
@@ -609,6 +609,117 @@ def _read_accessor(document: dict[str, Any], binary: bytes,
             values = tuple(normalise(v) for v in values)
         out.append(tuple(float(v) for v in values))
     return out
+
+
+def _affine_inverse(m: list[float]) -> list[float]:
+    """Inverse of a column-major affine 4x4 (rotation/scale + translation)."""
+    a, b, c = m[0], m[4], m[8]
+    d, e, f = m[1], m[5], m[9]
+    g, h, i = m[2], m[6], m[10]
+    det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+    if abs(det) < 1e-12:
+        raise GlbError("a joint has a transform that can't be inverted")
+    inv = [  # row-major 3x3 inverse
+        (e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det,
+        (f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det,
+        (d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det,
+    ]
+    t = m[12:15]
+    out_t = [-(inv[r * 3] * t[0] + inv[r * 3 + 1] * t[1] + inv[r * 3 + 2] * t[2])
+             for r in range(3)]
+    return [inv[0], inv[3], inv[6], 0.0,
+            inv[1], inv[4], inv[7], 0.0,
+            inv[2], inv[5], inv[8], 0.0,
+            out_t[0], out_t[1], out_t[2], 1.0]
+
+
+def _apply_point(m: list[float], p) -> list[float]:
+    return [m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r] for r in range(3)]
+
+
+def sanitize_node_name(name: str) -> str:
+    """A node name as three.js's GLTFLoader gives it (sanitizeNodeName):
+    whitespace to underscores, and [ ] . : / dropped."""
+    return "".join("_" if ch.isspace() else ch for ch in name
+                   if ch not in "[].:/")
+
+
+def move_joint_pivots(document: dict[str, Any], binary: bytes,
+                      positions: dict[str, list[float]]) -> bytes:
+    """Move skin joints to new places at bind, keeping the mesh as it is.
+
+    `positions` maps joint names (as in the file, or as three.js shows them)
+    to [x, y, z] in the scene's space. Each joint's node moves there; its
+    children stay where they were; and each moved joint's inverse bind matrix
+    is adjusted so the skin still sits exactly as before at rest. Posed, the
+    joint now turns about its new place — but every vertex keeps its weights,
+    so this moves a pivot, it doesn't re-skin. Returns the new BIN chunk;
+    `document` is updated in place.
+    """
+    nodes = document.get("nodes", [])
+    parents = _parents(document)
+    world: dict[int, list[float]] = {}
+
+    def world_of(i: int) -> list[float]:
+        if i not in world:
+            local = _local_matrix(nodes[i])
+            world[i] = _mat_mul(world_of(parents[i]), local) if i in parents else local
+        return world[i]
+
+    joints = {j for skin in document.get("skins", []) for j in skin.get("joints", [])}
+    by_name: dict[str, int] = {}
+    for j in joints:
+        name = nodes[j].get("name", "")
+        by_name.setdefault(name, j)
+        by_name.setdefault(sanitize_node_name(name), j)
+    moved: dict[int, list[float]] = {}
+    for name, position in positions.items():
+        if name not in by_name:
+            raise GlbError(f"no joint called {name!r}")
+        moved[by_name[name]] = [float(v) for v in position]
+    for i in range(len(nodes)):
+        world_of(i)
+
+    new_world = dict(world)
+    for j, position in moved.items():
+        new_world[j] = world[j][:12] + position + [1.0]
+
+    def set_translation(i: int) -> None:
+        local = (_mat_mul(_affine_inverse(new_world[parents[i]]), new_world[i])
+                 if i in parents else new_world[i])
+        node = nodes[i]
+        if "matrix" in node:
+            node["matrix"] = node["matrix"][:12] + local[12:15] + [1.0]
+        else:
+            node["translation"] = [round(v, 6) for v in local[12:15]]
+
+    # A moved joint, and each child of one: the child keeps its place, so its
+    # translation from its (moved) parent changes. Rotations don't change.
+    for i in {*moved, *(c for j in moved for c in nodes[j].get("children", []) or [])}:
+        set_translation(i)
+
+    out = bytearray(binary)
+    for skin in document.get("skins", []):
+        if not any(j in moved for j in skin.get("joints", [])):
+            continue
+        if "inverseBindMatrices" not in skin:
+            raise GlbError("the skin has no inverse bind matrices to adjust")
+        index = skin["inverseBindMatrices"]
+        accessor = document["accessors"][index]
+        matrices = _read_accessor(document, binary, index)
+        if accessor["componentType"] != 5126 or accessor["type"] != "MAT4":
+            raise GlbError("inverse bind matrices aren't float 4x4s")
+        view = document["bufferViews"][accessor["bufferView"]]
+        stride = view.get("byteStride") or 64
+        start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+        for k, j in enumerate(skin["joints"]):
+            if j not in moved:
+                continue
+            # new_world * new_ibm == old_world * old_ibm: the skin is unmoved.
+            ibm = _mat_mul(_affine_inverse(new_world[j]),
+                           _mat_mul(world[j], list(matrices[k])))
+            struct.pack_into("<16f", out, start + k * stride, *ibm)
+    return bytes(out)
 
 
 def _slerp(a, b, alpha: float):

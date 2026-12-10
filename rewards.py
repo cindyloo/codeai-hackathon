@@ -9,6 +9,7 @@ module so that the sliders keep meaning what the UI says they mean.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Iterable
 
 from schemas import (
@@ -16,6 +17,7 @@ from schemas import (
     BONE_TREE,
     DEFAULT_REWARD_WEIGHTS,
     IDENTITY_QUAT,
+    REST_POSE,
 )
 
 Vec3 = tuple[float, float, float]
@@ -68,6 +70,25 @@ def quat_from_euler(x_deg: float, y_deg: float, z_deg: float) -> Quat:
         cx * cy * sz + sx * sy * cz,
         cx * cy * cz - sx * sy * sz,
     )
+
+
+def euler_from_quat(q: Iterable[float]) -> Vec3:
+    """XYZ Euler degrees from a quaternion: the inverse of quat_from_euler
+    (and of three.js's Euler "XYZ", which the Teach sliders use)."""
+    x, y, z, w = q
+    m11 = 1 - 2 * (y * y + z * z)
+    m12 = 2 * (x * y - z * w)
+    m13 = 2 * (x * z + y * w)
+    m22 = 1 - 2 * (x * x + z * z)
+    m23 = 2 * (y * z - x * w)
+    m32 = 2 * (y * z + x * w)
+    m33 = 1 - 2 * (x * x + y * y)
+    ry = math.asin(max(-1.0, min(1.0, m13)))
+    if abs(m13) < 0.9999999:
+        rx, rz = math.atan2(-m23, m33), math.atan2(-m12, m11)
+    else:
+        rx, rz = math.atan2(m32, m22), 0.0
+    return (math.degrees(rx), math.degrees(ry), math.degrees(rz))
 
 
 def quat_angle(a: Iterable[float], b: Iterable[float]) -> float:
@@ -166,15 +187,120 @@ def pose_distance(current: dict[str, list[float]],
     return 0.5 * mean + 0.5 * worst
 
 
+#: How much being off in squash/stretch counts, per unit of Keyframe.stretch.
+#: A 40% squash missed counts about as much as one arm missed by 90 degrees.
+STRETCH_WEIGHT = 0.6
+
+
+def target_distance(pose: dict[str, list[float]], target: dict[str, list[float]],
+                    stretch: float = 0.0, target_stretch: float = 0.0) -> float:
+    """pose_distance, plus how far off the squash/stretch is. 0 .. 1."""
+    return min(1.0, pose_distance(pose, target)
+               + STRETCH_WEIGHT * abs(stretch - target_stretch))
+
+
+def full_pose(pose: dict[str, list[float]],
+              rest: dict[str, list[float]] | None = None) -> dict[str, list[float]]:
+    """Every bone: those `pose` leaves out are at rest — the avatar's resting
+    pose if given (Avatar.rest_pose), else the T-pose."""
+    return {**REST_POSE, **(rest or {}), **pose}
+
+
+def match_to(pose: dict[str, list[float]], stretch: float,
+             goal: dict[str, list[float]], goal_stretch: float,
+             rest: dict[str, list[float]] | None = None) -> float:
+    """Episode.match: progress towards a goal, 0 at rest, 1 on it.
+
+    Rest is the avatar's resting pose (arms at its sides, say), or the T-pose
+    without one. Measured from rest wherever the learner started, so rounds
+    of "Keep training" are all on the same scale.
+    """
+    baseline = max(target_distance(full_pose({}, rest), goal, 0.0, goal_stretch), 1e-6)
+    distance = target_distance(pose, goal, stretch, goal_stretch)
+    return max(0.0, min(1.0, 1.0 - distance / baseline))
+
+
+def characteristic_frame(clip, rest: dict[str, list[float]] | None = None,
+                         ) -> tuple[dict[str, list[float]], float]:
+    """The keyframe that best represents a clip, as (pose, stretch).
+
+    The one furthest from rest: a wave is mostly 'arm up', and the most extreme
+    frame is the clearest target for a child to compare against. A move that
+    only squashes is all rest poses, so there it's the biggest stretch.
+    Mirrors characteristicFrame() in static/js/pose.js, which draws the target.
+    Rest, and the bones a frame leaves out, are `rest` (see full_pose).
+    """
+    still = full_pose({}, rest)
+    if not clip.keyframes:
+        return still, 0.0
+    best = max(clip.keyframes,
+               key=lambda kf: pose_distance(full_pose(kf.pose, rest), still))
+    if pose_distance(full_pose(best.pose, rest), still) == 0:
+        best = max(clip.keyframes, key=lambda kf: abs(kf.stretch))
+    return full_pose(best.pose, rest), best.stretch
+
+
+#: A frame this close to rest isn't a pose worth learning.
+KEY_MIN_DISTANCE = 0.05
+#: Key poses closer together than this are the same pose.
+KEY_SAME_DISTANCE = 0.15
+#: At most this many key poses per move, so each gets enough tries.
+MAX_KEY_POSES = 4
+
+
+def key_frames(clip, rest: dict[str, list[float]] | None = None,
+               ) -> list[tuple[float, dict[str, list[float]], float]]:
+    """The key poses of a clip, in time order, as (t, pose, stretch).
+
+    A squash then a stretch has two: the bottom of the squash and the top of
+    the stretch; a walk has a stride on each leg. Candidates are the frames
+    where the move is furthest out — peaks of the distance from rest, so not
+    the frames on the way between. The furthest is the first key; then, over
+    and over, the candidate least like every key so far, until the rest are
+    all nearly a pose already chosen (or there are MAX_KEY_POSES). A move with
+    one pose, or that never leaves rest, gives just its characteristic_frame.
+    Rest, and the bones a frame leaves out, are `rest` (see full_pose); the
+    poses returned have every bone.
+    """
+    still = full_pose({}, rest)
+    frames = [replace(kf, pose=full_pose(kf.pose, rest)) for kf in clip.keyframes]
+
+    def apart(i: int, j: int) -> float:
+        return target_distance(frames[i].pose, frames[j].pose,
+                               frames[i].stretch, frames[j].stretch)
+
+    far = [target_distance(still, kf.pose, 0.0, kf.stretch) for kf in frames]
+    candidates = [i for i in range(len(frames))
+                  if far[i] > KEY_MIN_DISTANCE
+                  and (i == 0 or far[i] >= far[i - 1])
+                  and (i == len(frames) - 1 or far[i] >= far[i + 1])]
+    keys = [max(candidates, key=lambda i: far[i])] if candidates else []
+    while len(keys) < MAX_KEY_POSES:
+        rest = [i for i in candidates if i not in keys]
+        if not rest:
+            break
+        nearest = {i: min(apart(i, k) for k in keys) for i in rest}
+        pick = max(rest, key=lambda i: (nearest[i], far[i]))
+        if nearest[pick] < KEY_SAME_DISTANCE:
+            break
+        keys.append(pick)
+    if not keys:
+        pose, stretch = characteristic_frame(clip, rest)
+        t = next((kf.t for kf in frames if kf.pose == pose and kf.stretch == stretch), 0.0)
+        return [(t, pose, stretch)]
+    return [(frames[i].t, frames[i].pose, frames[i].stretch) for i in sorted(keys)]
+
+
 # --------------------------------------------------------------------------
 # Reward terms — each returns 0..1, higher is better
 # --------------------------------------------------------------------------
 
-def _term_pose_match(current, target, previous) -> float:
-    return 1.0 - pose_distance(current, target)
+def _term_pose_match(current, target, previous, stretch) -> float:
+    now, wanted, _before = stretch
+    return 1.0 - target_distance(current, target, now, wanted)
 
 
-def _term_arm_height(current, target, previous) -> float:
+def _term_arm_height(current, target, previous, stretch) -> float:
     """Points for getting the hands up. The most legible term for a child:
     turn it up and the avatar reaches for the sky whatever the target says."""
     pos = world_positions(current)
@@ -188,7 +314,7 @@ def _term_arm_height(current, target, previous) -> float:
     return sum(scores) / len(scores)
 
 
-def _term_symmetry(current, target, previous) -> float:
+def _term_symmetry(current, target, previous, stretch) -> float:
     """Points for the left and right sides mirroring each other."""
     pos = world_positions(current)
     total = 0.0
@@ -207,7 +333,7 @@ def _term_symmetry(current, target, previous) -> float:
 SMOOTH_STEP = 0.05
 
 
-def _term_stillness(current, target, previous) -> float:
+def _term_stillness(current, target, previous, stretch) -> float:
     """Points for not thrashing. Rewards smooth movement between steps.
 
     Small steps are free; only the part of a step beyond SMOOTH_STEP costs
@@ -216,7 +342,10 @@ def _term_stillness(current, target, previous) -> float:
     """
     if not previous:
         return 1.0
-    jump = max(0.0, pose_distance(current, previous) - SMOOTH_STEP)
+    now, _wanted, before = stretch
+    step = (pose_distance(current, previous)
+            + STRETCH_WEIGHT * abs(now - (now if before is None else before)))
+    jump = max(0.0, step - SMOOTH_STEP)
     return _clamp01(1.0 - jump * 4.0)
 
 
@@ -244,6 +373,8 @@ def reward(current: dict[str, list[float]],
            target: dict[str, list[float]],
            weights: dict[str, float] | None = None,
            previous: dict[str, list[float]] | None = None,
+           *, stretch: float = 0.0, target_stretch: float = 0.0,
+           previous_stretch: float | None = None,
            ) -> tuple[float, dict[str, float]]:
     """Score a pose against a target.
 
@@ -253,9 +384,14 @@ def reward(current: dict[str, list[float]],
 
     Weights are normalised, so turning every slider up is the same as turning
     every slider down: it is the balance between terms that matters.
+
+    The stretches are squash/stretch (Keyframe.stretch): matching the target
+    includes matching its stretch, and moving smoothly includes not jumping
+    in height.
     """
     weights = {**DEFAULT_REWARD_WEIGHTS, **(weights or {})}
-    breakdown = {name: fn(current, target, previous)
+    stretches = (stretch, target_stretch, previous_stretch)
+    breakdown = {name: fn(current, target, previous, stretches)
                  for name, fn in TERMS.items()}
 
     total_weight = sum(max(0.0, weights.get(n, 0.0)) for n in TERMS)
