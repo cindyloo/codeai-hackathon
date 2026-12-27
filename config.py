@@ -29,6 +29,8 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", ROOT / "data"))
 UPLOAD_DIR = DATA_DIR / "uploads"
 #: A copy of each drawing, its picture and its 3D model — see creations.py.
 CREATIONS_DIR = DATA_DIR / "creations"
+#: Moves people kept, offered to similar characters — see move_library.py.
+MOVES_DIR = DATA_DIR / "moves"
 
 # "mock" | "real" — see providers/__init__.py
 PROVIDER_RIGGING = os.environ.get("PROVIDER_RIGGING", "mock")

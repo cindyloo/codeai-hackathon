@@ -14,6 +14,8 @@ from typing import Any
 
 import config
 import creations
+import pose_library
+from bodies import Body
 from rewards import full_pose
 from schemas import Clip, Rig, TrainConfig
 
@@ -36,9 +38,9 @@ class Avatar:
     #: Contract bones the model really has. A GLB may lack limbs, and only a
     #: fish has a tail; the Teach sliders offer only what can move.
     bones: list[str] = field(default_factory=list)
-    #: Its arm bones are front legs (a horse), standing on the ground: the
-    #: Teach sliders name and turn them as legs.
-    four_legged: bool = False
+    #: What kind of body it has, read from its skeleton. The Teach sliders
+    #: name a four-legged animal's arm bones as front legs.
+    body: Body = field(default_factory=Body)
     #: Bumped each time the rig is rebuilt (moving joints), so the browser
     #: loads the new model instead of the one it has.
     rig_version: int = 0
@@ -69,7 +71,11 @@ class Avatar:
                     "rest_pose": full_pose({}, self.rest_pose)},
             "clips": [clip.to_json() for clip in self.clips],
             "bones": self.bones,
-            "four_legged": self.four_legged,
+            "four_legged": self.body.kind == "four_legged",
+            # Degrees about Y from facing front, for one drawn side-on.
+            "facing": self.body.facing,
+            # Things to ask it to do that suit its body.
+            "ideas": pose_library.ideas(self.body),
             "joints_moved": self.joints_undo is not None,
             # How the last move was made: "rebuild" or "pivot" (or None).
             "joints_mode": self.joints_undo,

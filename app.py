@@ -22,27 +22,32 @@ import claude
 import config
 import creations
 import cutout
+import pose_library
 import export
 import fal_images
 import gltf
+import move_library
 import providers
 from auth import RateLimiter, limiter, require_token
 from jobs import runner
 from logs import log
-from pose_library import default_rest_pose, is_four_legged, with_way_back
+from bodies import read_body
+from pose_library import default_rest_pose, with_way_back
 from providers.real.rigging import GlbError as RemoteGlbError
 from providers.real.rigging import (
     remote_joint_names,
     rewrite_glb_joint_names,
     seg_server_id,
 )
-from rewards import TERM_LABELS, full_pose, quat_angle
+from rewards import TERM_LABELS, full_pose, quat_angle, world_positions
 from schemas import (
     BONES,
     Clip,
     ContractError,
     IDENTITY_QUAT,
+    Keyframe,
     ProviderError,
+    REST_POSE,
     RebuildUnavailable,
     Rig,
     TAIL_BONES,
@@ -159,20 +164,24 @@ def _add_avatar(rig: Rig, **kwargs):
         # The stick figure: everything but the tail it doesn't draw.
         avatar.bones = [b for b in BONES if b not in TAIL_BONES]
         avatar.rest_pose = default_rest_pose(avatar.bones)
+        avatar.body = read_body(avatar.bones, (), {
+            b: p for b, p in world_positions(REST_POSE).items() if b in avatar.bones},
+            rig.subject)
         return avatar
     # Fins and wings rest spread out; seg_server's names say which they are.
     remote = remote_joint_names(rig.glb_bytes)
     joint_names = [*remote, *remote.values()]
-    avatar.four_legged = is_four_legged(joint_names)
     try:
         document, binary = gltf.read_glb(rig.glb_bytes)
-        avatar.bones = [b for b in BONES if b in gltf.resolve_bones(document)]
+        _read_skeleton(avatar, document, joint_names)
         avatar.rest_pose = default_rest_pose(avatar.bones, joint_names)
         found = gltf.read_clips(document, binary)
     except gltf.GlbError as exc:
         log(f"[avatar] {avatar.id}: couldn't read its animations: {exc}")
         # Bones unknown: offer what a person has rather than nothing.
-        avatar.bones = avatar.bones or [b for b in BONES if b not in TAIL_BONES]
+        if not avatar.bones:
+            avatar.bones = [b for b in BONES if b not in TAIL_BONES]
+            avatar.body = read_body(avatar.bones, joint_names, subject=rig.subject)
         avatar.rest_pose = default_rest_pose(avatar.bones, joint_names)
         return avatar
 
@@ -192,6 +201,22 @@ def _add_avatar(rig: Rig, **kwargs):
         log(f"[avatar] {avatar.id}: imported "
             f"{', '.join(c.name for c in avatar.clips)} from its GLB")
     return avatar
+
+
+def _read_skeleton(avatar, document, joint_names) -> None:
+    """Which contract bones the model has, and what kind of body they make."""
+    resolved = gltf.resolve_bones(document)
+    avatar.bones = [b for b in BONES if b in resolved]
+    avatar.body = read_body(avatar.bones, joint_names,
+                            gltf.joint_positions(document, resolved),
+                            avatar.rig.subject)
+
+
+def _rig_with_body(avatar) -> Rig:
+    """The avatar's rig as a poser wants it: with its body, as it rests now."""
+    front = Keyframe(t=0, pose=avatar.rest_pose)
+    rest = avatar.body.turned([front], back=True)[0].pose
+    return replace(avatar.rig, body=replace(avatar.body, rest_pose=rest))
 
 
 @app.post("/api/avatars")
@@ -386,14 +411,15 @@ def move_avatar_joints(avatar_id: str):
             progress(0.5, "Moving the joints...")
             rebuild = False
             rig = pivoted(progress)
-        avatar.rig = rig
+        avatar.rig = rig = replace(rig, subject=rig.subject or avatar.rig.subject)
         avatar.rig_version += 1
         # One step of undo, either way: a move can be undone, an undo can't.
         avatar.joints_undo = None if undo else ("rebuild" if rebuild else "pivot")
         avatar.undo_glb = None if undo or rebuild else before
         try:
             document, _binary = gltf.read_glb(rig.glb_bytes)
-            avatar.bones = [b for b in BONES if b in gltf.resolve_bones(document)]
+            remote = remote_joint_names(rig.glb_bytes)
+            _read_skeleton(avatar, document, [*remote, *remote.values()])
         except gltf.GlbError as exc:
             log(f"[joints] {avatar.id}: couldn't read the new rig's bones: {exc}")
         log(f"[joints] {avatar.id}: {'undid the last move' if undo else f'moved {sorted(positions)}'}"
@@ -595,7 +621,8 @@ def create_pose(avatar_id: str):
     poser = providers.get_poser()
 
     def work(progress):
-        clip = validate_clip(poser.pose(prompt, avatar.rig, progress))
+        clip = validate_clip(poser.pose(prompt, _rig_with_body(avatar), progress))
+        clip.keyframes = avatar.body.turned(clip.keyframes)
         clip.prompt = clip.prompt or prompt
         # "Raise your arms" lowers them again too, so the move loops smoothly.
         there_and_back = with_way_back(clip.keyframes)
@@ -605,6 +632,44 @@ def create_pose(avatar_id: str):
 
     job = runner.submit(work, message="Thinking about that move...")
     return jsonify(job.to_json()), 202
+
+
+@app.post("/api/avatars/<avatar_id>/ideas")
+def think_of_ideas(avatar_id: str):
+    """More particular things to ask this avatar to do than the `ideas` it
+    came with, if the poser can think of any. A job -> {"ideas": [...]}"""
+    avatar = store.get_avatar(avatar_id)
+    if not avatar:
+        return fail("That avatar doesn't exist.", 404)
+    poser = providers.get_poser()
+
+    def work(_progress):
+        return {"ideas": poser.ideas(_rig_with_body(avatar))
+                or pose_library.ideas(avatar.body)}
+
+    return jsonify(runner.submit(work, message="Thinking of ideas...").to_json()), 202
+
+
+@app.get("/api/avatars/<avatar_id>/learned")
+def list_learned_moves(avatar_id: str):
+    """Moves other people kept that would work on this avatar's skeleton."""
+    avatar = store.get_avatar(avatar_id)
+    if not avatar:
+        return fail("That avatar doesn't exist.", 404)
+    return jsonify({"moves": move_library.offers(
+        _rig_with_body(avatar).body, avatar.id)})
+
+
+@app.post("/api/avatars/<avatar_id>/learned/<move_id>")
+def use_learned_move(avatar_id: str, move_id: str):
+    """One of those moves as a clip for this avatar."""
+    avatar = store.get_avatar(avatar_id)
+    if not avatar:
+        return fail("That avatar doesn't exist.", 404)
+    clip = move_library.adapt(move_id, _rig_with_body(avatar).body)
+    if not clip:
+        return fail("That move doesn't fit this avatar.", 404)
+    return jsonify(store.add_clip(clip).to_json()), 201
 
 
 @app.post("/api/clips")
@@ -853,6 +918,11 @@ def create_behaviour():
         name=name, clip=clip, avatar_id=avatar.id,
         trained=bool(body.get("trained")),
         best_reward=float(body.get("best_reward", 0.0)))
+    # A move someone made and kept is worth offering to similar characters.
+    # One learned in training is only its best attempt at such a move.
+    if not behaviour.trained:
+        move_library.remember(
+            clip, replace(avatar.body, rest_pose=avatar.rest_pose), avatar.id)
     return jsonify(behaviour.to_json()), 201
 
 

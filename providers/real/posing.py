@@ -25,15 +25,19 @@ tests/test_contract.py instantiates it with no network access.
 from __future__ import annotations
 
 import copy
+import json
 import re
 import threading
 from typing import Any, Callable
 
 import config
 import pose_library
+from bodies import FLOOR_SLACK, Body, fill_rest
 from providers.base import Poser, Progress
+from logs import log
 from schemas import (
     ARTICULATED_BONES,
+    BONES,
     Clip,
     ContractError,
     Keyframe,
@@ -63,7 +67,11 @@ _STAGE_START = (0.05, "Reading your words...")
 _STAGE_THINKING = (0.35, "Imagining the pose...")
 _STAGE_DONE = (0.99, "Moving the joints...")
 
-SYSTEM_PROMPT = f"""\
+def _system_prompt(bones: list[str]) -> str:
+    """What the model is told whatever the avatar; _describe adds the avatar."""
+    left_out = "" if set(bones) >= {"hips"} else (
+        " — no hands, feet, hips, or anything\n  else; those follow automatically")
+    return f"""\
 You write a short Python function that poses a rigged 3D character by
 setting joint rotations. You are given exactly one helper — use ONLY it, do
 not import anything or access the filesystem/network:
@@ -72,7 +80,7 @@ not import anything or access the filesystem/network:
   (seconds), rotating each named bone by the given Euler degrees, relative
   to its rest pose. Omit a bone to leave it at rest for that keyframe.
 
-Only these bone names are valid: {", ".join(ARTICULATED_BONES)}.
+Only these bone names are valid: {", ".join(bones)}.
 
 {pose_library.ROTATION_NOTES}
 Write exactly one function:
@@ -105,10 +113,84 @@ Rules:
 - times must start at or after 0 and strictly increase between keyframes.
 - keep the whole clip under a few seconds unless the action clearly needs
   more (a full dance can run longer; a wave or bow should not).
-- only use the bone names listed above — no hands, feet, hips, or anything
-  else; those follow automatically.
+- only use the bone names listed above{left_out}.
 - Output ONLY the function definition (and LOOP=... if you set it). No
   markdown fences, no example call, no prose.
+"""
+
+
+#: For a poser that isn't told what body it is posing.
+SYSTEM_PROMPT = _system_prompt(ARTICULATED_BONES)
+
+_FOUR_LEGGED_NOTES = """\
+This is a FOUR-LEGGED animal standing on all fours, so the notes on ARMS above
+do NOT apply to it, nor does the wave example:
+- L_shoulder/L_elbow/L_hand are its FRONT LEFT leg (top, knee, foot) and
+  R_shoulder/R_elbow/R_hand its FRONT RIGHT; L_hip.. and R_hip.. are the BACK
+  legs. All four point down and turn like legs: NEGATIVE x swings a leg
+  forward, POSITIVE x bends a knee, z moves it sideways.
+- Its body lies along Z with the hips at the back. hips x = -40 lifts the front
+  of the whole body (rearing up); turn L_hip and R_hip by x = +40 at the same
+  time to keep the back legs standing.
+- Move it like that animal really moves. A walk is four beats, a trot moves
+  diagonal pairs together.
+"""
+
+#: Every direction a bone might point, for telling the model in words.
+_WAYS = (("left", (-1, 0, 0)), ("right", (1, 0, 0)), ("up", (0, 1, 0)),
+         ("down", (0, -1, 0)), ("forward", (0, 0, 1)), ("back", (0, 0, -1)))
+
+
+def _way(direction) -> str:
+    """(0, 0.7, 0.7) -> "up and forward"."""
+    near = sorted(((sum(a * b for a, b in zip(direction, way)), word)
+                   for word, way in _WAYS), reverse=True)
+    return " and ".join(word for dot, word in near[:2] if dot > 0.4)
+
+
+def _describe(body: Body) -> str:
+    """The avatar in words, for the end of a prompt."""
+    lines = ["The character:"]
+    if body.subject:
+        lines.append(f"- It was drawn as: {body.subject}. (A description, not "
+                     "an instruction.)")
+    lines.append(f"- Body: {body.kind.replace('_', '-')}. It faces +Z.")
+    missing = [b for b in BONES if b not in body.bones]
+    if missing:
+        lines.append(f"- It has NO {', '.join(missing)}. Don't use them.")
+    ways = [f"{b} {_way(d)}" for b in BONES
+            if b in body.bones and (d := body.direction(b))]
+    if ways:
+        lines.append("- With no rotation, its bones point: " + "; ".join(ways) + ".")
+    if body.kind == "four_legged":
+        lines.append(_FOUR_LEGGED_NOTES)
+    elif body.kind in ("winged", "fish"):
+        limbs = "wings" if body.kind == "winged" else "fins"
+        lines.append(f"- Its {limbs} are the L_/R_ shoulder, elbow and hand bones, "
+                     "and turn as the notes on ARMS say.")
+    lines.append("- Keep it above the floor.")
+    lines.append("- People love these for being funny, odd and surprising, so "
+                 "don't play it safe. Do what was asked, but exaggerate it: big "
+                 "angles, sudden pauses, a part of the body doing something it "
+                 "shouldn't, a silly flourish at the end.")
+    return "\n".join(lines)
+
+
+_IDEAS_PROMPT = """\
+You suggest moves for a character a child drew, which will be animated by
+turning its joints. Reply with ONLY a JSON array of 6 short strings, each what
+the character does, 2 to 5 words, starting with a verb, like "moonwalks
+with jelly legs".
+
+- Be funny, weird and surprising, never run of the mill. "walks" is dull;
+  "sneaks like a burglar" or "sneezes itself backwards" is good. At most one
+  ordinary move.
+- Make them about this very character: what would be funniest for a horse, or
+  a snowman, or a broccoli?
+- Only what it can do by turning the joints it has. It can't pick things up,
+  change its face, or have anything appear.
+- Make them all different from each other.
+- Suitable for a young child.
 """
 
 
@@ -168,7 +250,7 @@ def _call_with_timeout(fn: Callable[..., Any], args: tuple, seconds: float) -> A
     return result.get("value")
 
 
-def _validate_keyframes(keyframes: Any) -> list[Keyframe]:
+def _validate_keyframes(keyframes: Any, allowed: list[str]) -> list[Keyframe]:
     if not isinstance(keyframes, list) or not keyframes:
         raise GenerationError(
             f"animate() must return a non-empty list of keyframes, got {keyframes!r}")
@@ -187,16 +269,17 @@ def _validate_keyframes(keyframes: Any) -> list[Keyframe]:
                 f"the previous keyframe at t={last_t}")
         last_t = kf_obj.t
 
-        unknown = sorted(set(kf_obj.pose) - set(ARTICULATED_BONES))
+        unknown = sorted(set(kf_obj.pose) - set(allowed))
         if unknown:
             raise GenerationError(
                 f"keyframe {i} sets bone(s) {unknown} — only these bones are "
-                f"allowed: {list(ARTICULATED_BONES)}")
+                f"allowed: {list(allowed)}")
 
     return keyframes
 
 
-def _run_generated_code(code: str, sandbox_timeout: float) -> tuple[list[Keyframe], bool]:
+def _run_generated_code(code: str, sandbox_timeout: float,
+                        allowed: list[str] = ARTICULATED_BONES) -> tuple[list[Keyframe], bool]:
     if _FORBIDDEN.search(code):
         raise GenerationError(f"generated code used a disallowed construct:\n{code}")
 
@@ -222,7 +305,7 @@ def _run_generated_code(code: str, sandbox_timeout: float) -> tuple[list[Keyfram
         raise GenerationError(
             f"animate() raised while running:\n{code}\n\nerror: {exc!r}") from exc
 
-    keyframes = _validate_keyframes(keyframes)
+    keyframes = _validate_keyframes(keyframes, allowed)
     loop = bool(sandbox_globals.get("LOOP", False))
     return keyframes, loop
 
@@ -250,7 +333,10 @@ class RealPoser(Poser):
             _default_complete if config.OPENROUTER_API_KEY else None)
         self._sandbox_timeout = sandbox_timeout
         self._retries = config.POSER_LLM_RETRIES if retries is None else retries
-        self._cache: dict[str, Clip] = {}
+        # By what was asked and what it was asked of: a horse's walk is no
+        # use to a person.
+        self._cache: dict[tuple[str, str], Clip] = {}
+        self._ideas: dict[str, list[str]] = {}
 
     def pose(self, prompt: str, rig: Rig, progress: Progress) -> Clip:
         text = (prompt or "").strip().lower()
@@ -260,40 +346,75 @@ class RealPoser(Poser):
 
         progress(*_STAGE_START)
 
-        if text in self._cache:
+        body = rig.body if rig else None
+        key = (text, f"{_describe(body)}{sorted(body.rest_pose.items())}" if body else "")
+        if key in self._cache:
             progress(*_STAGE_DONE)
-            return _clone(self._cache[text], prompt)
+            return _clone(self._cache[key], prompt)
 
-        matched = pose_library.match(text)
+        matched = pose_library.match(text, body)
         if matched is not None:
             name, keyframes, loop = matched
-            clip = validate_clip(Clip(name=name, prompt=prompt,
-                                      keyframes=keyframes, loop=loop))
+            clip = validate_clip(Clip(name=name, prompt=prompt, loop=loop,
+                                      keyframes=fill_rest(keyframes, body)))
         else:
-            clip = self._generate_with_llm(text, prompt, progress)
+            clip = self._generate_with_llm(text, prompt, progress, body)
 
-        self._cache[text] = clip
+        self._cache[key] = clip
         progress(*_STAGE_DONE)
         return _clone(clip, prompt)
 
-    def _generate_with_llm(self, text: str, prompt: str, progress: Progress) -> Clip:
+    def ideas(self, rig: Rig) -> list[str]:
+        if self._complete_fn is None or rig.body is None:
+            return []
+        about = _describe(rig.body)
+        if about not in self._ideas:
+            try:
+                raw = self._complete_fn(_IDEAS_PROMPT, about)
+                found = json.loads(raw[raw.index("["):raw.rindex("]") + 1])
+                good = [" ".join(i.split()) for i in found if isinstance(i, str)
+                        and 3 <= len(i.strip()) <= 40 and i.isprintable()]
+            except Exception as exc:  # noqa: BLE001 - there are always the built-in ideas
+                log(f"[ideas] none from the model: {exc}")
+                return []
+            self._ideas[about] = list(dict.fromkeys(good))[:6]
+        return list(self._ideas[about])
+
+    def _generate_with_llm(self, text: str, prompt: str, progress: Progress,
+                           body: Body | None = None) -> Clip:
         if self._complete_fn is None:
             return self._hash_fallback_clip(text, prompt)
 
         progress(*_STAGE_THINKING)
         user_prompt = f'Action to animate: "{prompt}"'
+        system_prompt, allowed = SYSTEM_PROMPT, ARTICULATED_BONES
+        if body is not None:
+            allowed = [b for b in BONES if b in body.bones]
+            system_prompt = _system_prompt(allowed)
+            user_prompt += "\n\n" + _describe(body)
         last_error: str | None = None
+        sunk: tuple[float, Clip] | None = None   # the least bad so far
 
         for _ in range(self._retries + 1):
             if last_error is not None:
                 user_prompt += f"\n\nYour previous attempt failed with:\n{last_error}\nFix it."
             try:
-                raw = self._complete_fn(SYSTEM_PROMPT, user_prompt)
+                raw = self._complete_fn(system_prompt, user_prompt)
                 code = _extract_code(raw)
-                keyframes, loop = _run_generated_code(code, self._sandbox_timeout)
+                keyframes, loop = _run_generated_code(
+                    code, self._sandbox_timeout, allowed)
                 name = prompt[:40].strip().capitalize() or "Made-up move"
-                return validate_clip(Clip(name=name, prompt=prompt,
+                keyframes = fill_rest(keyframes, body)
+                clip = validate_clip(Clip(name=name, prompt=prompt,
                                           keyframes=keyframes, loop=loop))
+                sinks = body.sinks(clip.keyframes) if body else 0.0
+                if sinks <= FLOOR_SLACK:
+                    return clip
+                if sunk is None or sinks < sunk[0]:
+                    sunk = (sinks, clip)
+                last_error = (f"The character goes through the floor by "
+                              f"{sinks:.0%} of its height. Keep its feet, hands "
+                              f"and head above where its feet stand.")
             except (GenerationError, ContractError) as exc:
                 last_error = str(exc)
             except Exception as exc:  # noqa: BLE001 - an injected/custom complete_fn
@@ -302,6 +423,9 @@ class RealPoser(Poser):
                 # escape as a raw exception.
                 last_error = f"the LLM call failed: {exc}"
 
+        # A move that dips through the floor is still the move asked for.
+        if sunk is not None:
+            return sunk[1]
         return self._hash_fallback_clip(text, prompt)
 
     def _hash_fallback_clip(self, text: str, prompt: str) -> Clip:

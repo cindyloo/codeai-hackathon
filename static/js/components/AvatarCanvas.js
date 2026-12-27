@@ -2,6 +2,7 @@
 // Every screen that shows an avatar uses this rather than touching three.js.
 
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { startPoseDrag } from "../drag.js";
 import { Viewport } from "../viewport.js";
 
 export const AvatarCanvas = {
@@ -14,13 +15,16 @@ export const AvatarCanvas = {
     jointHeat: { type: Object, default: null },// bone -> 0..1 error, tints limbs
     label: { type: String, default: "" },
     speed: { type: Number, default: 1 },       // clip playback rate
+    posable: { type: Boolean, default: false }, // drag the body to pose it
     editJoints: { type: Boolean, default: false }, // drag joints at rest
   },
   // jointMoves: { joint: [x, y, z] } dragged so far, as they change.
-  emits: ["jointMoves"],
+  // posed: the whole pose, as the body is dragged (posable).
+  emits: ["jointMoves", "posed"],
   setup(props, { emit, expose }) {
     const canvas = ref(null);
     let viewport = null;
+    let stopPosing = null;
 
     onMounted(async () => {
       viewport = new Viewport(canvas.value, { ghost: true });
@@ -34,6 +38,7 @@ export const AvatarCanvas = {
       if (props.ghostPose) viewport.setGhostPose(props.ghostPose);
       if (props.jointHeat) viewport.setJointHeat(props.jointHeat);
       if (props.editJoints) startJointEdit();
+      if (props.posable) stopPosing = startPoseDrag(viewport, (pose) => emit("posed", pose));
     });
 
     function startJointEdit() {
@@ -48,7 +53,7 @@ export const AvatarCanvas = {
     }
     expose({ resetJointMoves: () => viewport?.resetJointMoves() });
 
-    onBeforeUnmount(() => viewport?.dispose());
+    onBeforeUnmount(() => { stopPosing?.(); viewport?.dispose(); });
 
     watch(() => props.rig, async (rig) => {
       if (viewport && rig) await viewport.setRig(rig);

@@ -390,6 +390,9 @@ PROVIDER_POSING=real flask --app app run
 | GET | `/api/avatars/<id>/glb` | GLB bytes when `format == "glb"` |
 | POST | `/api/avatars/<id>/tpose` | job → forward-facing, T-pose, transparent PNG, built from the image supplied to rigging |
 | POST | `/api/avatars/<id>/poses` | `{prompt}` → job → clip; a move that ends away from its start gets its way back added (`pose_library.with_way_back`) |
+| POST | `/api/avatars/<id>/ideas` | job → `{ideas: [...]}`, things to ask this body to do; the avatar's own `ideas` until then |
+| GET | `/api/avatars/<id>/learned` | `{moves: [{id, name}]}`, moves other people saved that suit this skeleton (`move_library.py`) |
+| POST | `/api/avatars/<id>/learned/<move>` | that move → clip for this avatar |
 | PUT | `/api/avatars/<id>/rest_pose` | `{pose}` or `{default: true}` → the avatar with its new resting pose |
 | POST | `/api/avatars/<id>/joints` | `{positions: {joint: [x, y, z]}}` (GLB joint names, model space at rest) or `{undo: true}` → job → avatar re-rigged with its joints moved; 409 unless `rig.joints_movable` |
 | GET | `/api/clips/<id>` | a clip |

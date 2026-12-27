@@ -458,6 +458,21 @@ def _ground_point(document: dict[str, Any]) -> tuple[float, float, float]:
     return ((lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2)
 
 
+def joint_positions(document: dict[str, Any],
+                    bones: dict[str, int]) -> dict[str, tuple[float, float, float]]:
+    """Where each mapped bone's joint is in the file's bind state."""
+    nodes = document.get("nodes", [])
+    parents = _parents(document)
+    out = {}
+    for bone, at in bones.items():
+        world = _local_matrix(nodes[at])
+        while at in parents:
+            at = parents[at]
+            world = _mat_mul(_local_matrix(nodes[at]), world)
+        out[bone] = (world[12], world[13], world[14])
+    return out
+
+
 def find_stretch_pivot(document: dict[str, Any]) -> int | None:
     for index, node in enumerate(document.get("nodes", [])):
         if node.get("name") == STRETCH_PIVOT:
