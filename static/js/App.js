@@ -14,11 +14,18 @@ const COMPONENTS = {
   render: StepRender,
 };
 
+// The saved copies a child can take home, in the order they were made. (The
+// posed avatar has its own button.)
+const COPIES = [["drawing", "Drawing"], ["picture", "Picture"], ["model", "3D model"]];
+
 export const App = {
   components: { StepSketch, StepPose, StepTrain, StepPlayground, StepRender },
   setup() {
     return {
       state, STEPS, goTo, canEnter,
+      copies: computed(() => COPIES
+        .map(([kind, label]) => ({ kind, label, url: state.creation?.copies[kind] }))
+        .filter((copy) => copy.url)),
       current: computed(() => COMPONENTS[state.step]),
       // Which parts are real and which are stand-ins. Visible at all times so
       // nobody demos a mock thinking it's the real thing.
@@ -53,6 +60,12 @@ export const App = {
           </span>
         </div>
       </header>
+
+      <div class="saved-copies" v-if="copies.length">
+        <span class="muted">Save a copy:</span>
+        <a v-for="copy in copies" :key="copy.kind" class="button ghost"
+           :href="copy.url" download>{{ copy.label }}</a>
+      </div>
 
       <main>
         <p v-if="state.error" class="error banner">{{ state.error }}</p>

@@ -14,11 +14,16 @@ run with ``--real``, and skip with a reason if the service can't be reached.
 from __future__ import annotations
 
 import os
+import tempfile
 
 import pytest
 
 for _name in ("PROVIDER_RIGGING", "PROVIDER_POSING", "PROVIDER_TRAINING"):
     os.environ[_name] = "mock"
+
+# And uploads and saved copies go somewhere temporary, not among real ones.
+_data_dir = tempfile.TemporaryDirectory(prefix="avatar-tests-")
+os.environ["DATA_DIR"] = _data_dir.name
 
 
 def pytest_addoption(parser):

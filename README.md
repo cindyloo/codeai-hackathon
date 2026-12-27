@@ -85,6 +85,16 @@ instead: with `PROVIDER_RIGGING=real` it goes to the rigging service's
 then through `/infer_joints` and `/rig` as a drawing would. GLB sideloads are
 not subject to the sketch upload limit.
 
+## Saved copies
+
+Each step of making a character saves its file to
+`DATA_DIR/creations/<date>-<time>-<id>/`: `1-drawing.png`, `2-picture.png` (the
+fal.ai image), `3-model.glb` (only if a 3D model was built) and `4-posed.png`.
+Each render starts a new folder and nothing is overwritten or cleaned up. **Save
+a copy** at the top of the page downloads the drawing, picture and model. On a
+host with a temporary disk the folders are lost on restart unless `DATA_DIR` is
+on a persistent volume.
+
 ## Deploy
 
 Heroku, via the `Procfile` / `.python-version` / `app.json` in this repo:

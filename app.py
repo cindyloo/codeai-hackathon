@@ -20,6 +20,7 @@ from flask import Flask, Response, jsonify, request, send_file, send_from_direct
 
 import claude
 import config
+import creations
 import cutout
 import export
 import fal_images
@@ -28,7 +29,7 @@ import providers
 from auth import RateLimiter, limiter, require_token
 from jobs import runner
 from logs import log
-from pose_library import default_rest_pose, with_way_back
+from pose_library import default_rest_pose, is_four_legged, with_way_back
 from providers.real.rigging import GlbError as RemoteGlbError
 from providers.real.rigging import (
     remote_joint_names,
@@ -42,6 +43,7 @@ from schemas import (
     ContractError,
     IDENTITY_QUAT,
     ProviderError,
+    RebuildUnavailable,
     Rig,
     TAIL_BONES,
     TrainConfig,
@@ -161,6 +163,7 @@ def _add_avatar(rig: Rig, **kwargs):
     # Fins and wings rest spread out; seg_server's names say which they are.
     remote = remote_joint_names(rig.glb_bytes)
     joint_names = [*remote, *remote.values()]
+    avatar.four_legged = is_four_legged(joint_names)
     try:
         document, binary = gltf.read_glb(rig.glb_bytes)
         avatar.bones = [b for b in BONES if b in gltf.resolve_bones(document)]
@@ -204,9 +207,18 @@ def create_avatar():
 
     rigger = providers.get_rigger()
 
+    # The render that made this image already saved it with its drawing.
+    # Without one (or if the disk was wiped since), start from the picture.
+    creation_id = creations.find(request.form.get("creation_id"))
+    if not creation_id:
+        creation_id = creations.start()
+        creations.save(creation_id, "picture", image_bytes, mime)
+
     def work(progress):
         rig = validate_rig(rigger.rig(image_bytes, mime, progress))
         avatar = _add_avatar(rig, image_bytes=image_bytes, mime=mime)
+        avatar.creation_id = creation_id
+        creations.save(creation_id, "model", rig.glb_bytes, "model/gltf-binary")
         return avatar.to_json()
 
     job = runner.submit(work, message="Waking up your avatar...")
@@ -271,6 +283,9 @@ def _auto_rig_glb(glb_bytes: bytes):
     def work(progress):
         rig = validate_rig(rigger.rig_glb(glb_bytes, progress))
         avatar = _add_avatar(rig)
+        avatar.creation_id = creations.start()
+        creations.save(avatar.creation_id, "model", rig.glb_bytes,
+                       "model/gltf-binary")
         return avatar.to_json()
 
     job = runner.submit(work, message="Adding a skeleton to your model...")
@@ -314,7 +329,8 @@ def move_avatar_joints(avatar_id: str):
             return fail("There's nothing to undo.", 409)
         rebuild = avatar.joints_undo == "rebuild"
 
-    positions: dict[str, list[float]] = {}
+    positions: dict[str, list[float]] = {}   # what the rebuild is sent
+    local: dict[str, list[float]] = {}       # by the GLB's names, for pivots
     if not undo:
         raw = body.get("positions")
         if not isinstance(raw, dict) or not raw:
@@ -328,6 +344,7 @@ def move_avatar_joints(avatar_id: str):
                 xyz = []
             if len(xyz) != 3 or not all(math.isfinite(v) for v in xyz):
                 return fail(f"{joint}: a position is three numbers.")
+            local[joint] = xyz
             if rebuild:
                 if joint not in names:
                     return fail(f"This avatar has no joint called {joint!r}.")
@@ -346,7 +363,7 @@ def move_avatar_joints(avatar_id: str):
         else:
             document, binary = gltf.read_glb(avatar.rig.glb_bytes)
             try:
-                binary = gltf.move_joint_pivots(document, binary, positions)
+                binary = gltf.move_joint_pivots(document, binary, local)
             except gltf.GlbError as exc:
                 raise ProviderError("Those joints couldn't be moved.",
                                     detail=str(exc)) from exc
@@ -354,8 +371,21 @@ def move_avatar_joints(avatar_id: str):
         return validate_rig(replace(avatar.rig, glb_bytes=glb))
 
     def work(progress):
+        nonlocal rebuild
         before = avatar.rig.glb_bytes
-        rig = rebuilt(progress) if rebuild else pivoted(progress)
+        try:
+            rig = rebuilt(progress) if rebuild else pivoted(progress)
+        except RebuildUnavailable as exc:
+            # seg_server can't rebuild (no /joints/move, or it lost the
+            # record): move the joints as pivots instead, so the move still
+            # happens. An undo of a rebuild has no pivot copy to go back to.
+            if undo:
+                raise
+            log(f"[joints] {avatar.id}: rebuild unavailable ({exc.detail}); "
+                f"moving them as pivots")
+            progress(0.5, "Moving the joints...")
+            rebuild = False
+            rig = pivoted(progress)
         avatar.rig = rig
         avatar.rig_version += 1
         # One step of undo, either way: a move can be undone, an undo can't.
@@ -428,6 +458,16 @@ def get_avatar_glb(avatar_id: str):
                     headers={"ETag": f'"{etag}"', "Cache-Control": "no-cache"})
 
 
+@app.get("/api/creations/<creation_id>/<kind>")
+def get_creation_copy(creation_id: str, kind: str):
+    """Download a saved copy: the drawing, picture, model or posed image."""
+    path = creations.latest(creation_id, kind)
+    if not path:
+        return fail("There's no saved copy of that.", 404)
+    return send_file(path.resolve(), as_attachment=True,
+                     download_name=f"my-{kind}{path.suffix}", max_age=0)
+
+
 @app.post("/api/cutouts")
 def cut_out_photo():
     """A photo's subject on a transparent background, colours kept."""
@@ -472,6 +512,15 @@ def render_sketch():
     if refusal:
         return fail(refusal, 429)
 
+    # `image` may have been traced into clean lines for the model; `drawing`,
+    # when sent, is what the child actually drew. Saved before the render, so
+    # a render that fails doesn't lose it.
+    original = request.files.get("drawing")
+    drawing = original.read() if original else b""
+    creation_id = creations.start()
+    creations.save(creation_id, "drawing", drawing or image_bytes,
+                   (original if drawing else upload).mimetype)
+
     def work(progress):
         try:
             # Rigging and the later T-pose transform both consume this render,
@@ -484,10 +533,13 @@ def render_sketch():
                          "minute the first time…"))
         except fal_images.FalError as exc:
             raise ProviderError(exc.message, detail=exc.detail) from exc
+        creations.save(creation_id, "picture", result["image_bytes"],
+                       f"image/{result['output_format']}")
         return {
             "image_base64": base64.b64encode(result["image_bytes"]).decode("ascii"),
             "output_format": result["output_format"],
             "seed": result["seed"],
+            "creation": creations.to_json(creation_id),
         }
 
     job = runner.submit(work, message="Rendering your character...")
@@ -515,6 +567,8 @@ def tpose_avatar(avatar_id: str):
             result = fal_images.tpose_transform(image_bytes)
         except fal_images.FalError as exc:
             raise ProviderError(exc.message, detail=exc.detail) from exc
+        creations.save(avatar.creation_id, "posed", result["image_bytes"],
+                       f"image/{result['output_format']}")
         return {
             "image_base64": base64.b64encode(result["image_bytes"]).decode("ascii"),
             "output_format": result["output_format"],

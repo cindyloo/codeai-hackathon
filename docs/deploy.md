@@ -90,10 +90,13 @@ here and matters only behind nginx.
 
 ## Ephemeral filesystem
 
-Sketches are written to `DATA_DIR` (default `./data`) on the dyno and are lost
+Sketches and the saved copies of each creation (`creations/`) are written to `DATA_DIR` (default `./data`) on the dyno and are lost
 on every restart and deploy. That matches the in-memory store — the avatar
 records go at the same moment — so nothing is left dangling and no add-on is
-needed. Persisting uploads means S3 and a change to `store.add_avatar()`.
+needed. To keep the saved copies, point `DATA_DIR` at a persistent volume if the
+host has one (Heroku does not; there it means S3 and a change to `creations.py`).
+They are children's drawings and nothing deletes them, so decide how long to
+keep them. Until then, **Save a copy** in the page downloads them.
 
 ## External dependency to be aware of
 
@@ -140,7 +143,7 @@ slug.
 | `RIGGING_SERVICE_TIMEOUT` | `300` | overall real-rigging deadline in seconds |
 | `RIGGING_POLL_INTERVAL` | `5` | seconds between mesh/rig status checks |
 | `EPISODE_RATE` | `20` | episodes/sec at speed 1; higher means more work per trainee |
-| `DATA_DIR` | `./data` | upload location |
+| `DATA_DIR` | `./data` | uploads and saved copies |
 | `MAX_UPLOAD_BYTES` | `8388608` | 8MB |
 | `MAX_GLB_UPLOAD_BYTES` | `104857600` | 100MB, for the Load GLB button |
 | `ANTHROPIC_API_KEY` | — | Claude prompt endpoint; unset = it fails closed with a 503 |

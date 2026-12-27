@@ -27,6 +27,8 @@ ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
 DATA_DIR = Path(os.environ.get("DATA_DIR", ROOT / "data"))
 UPLOAD_DIR = DATA_DIR / "uploads"
+#: A copy of each drawing, its picture and its 3D model — see creations.py.
+CREATIONS_DIR = DATA_DIR / "creations"
 
 # "mock" | "real" — see providers/__init__.py
 PROVIDER_RIGGING = os.environ.get("PROVIDER_RIGGING", "mock")

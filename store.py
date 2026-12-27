@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import config
+import creations
 from rewards import full_pose
 from schemas import Clip, Rig, TrainConfig
 
@@ -35,6 +36,9 @@ class Avatar:
     #: Contract bones the model really has. A GLB may lack limbs, and only a
     #: fish has a tail; the Teach sliders offer only what can move.
     bones: list[str] = field(default_factory=list)
+    #: Its arm bones are front legs (a horse), standing on the ground: the
+    #: Teach sliders name and turn them as legs.
+    four_legged: bool = False
     #: Bumped each time the rig is rebuilt (moving joints), so the browser
     #: loads the new model instead of the one it has.
     rig_version: int = 0
@@ -48,6 +52,8 @@ class Avatar:
     #: bones they don't mention here, and training starts and measures from
     #: it. See pose_library.default_rest_pose.
     rest_pose: dict[str, list[float]] = field(default_factory=dict)
+    #: Where copies of its drawing, picture and model are kept (creations.py).
+    creation_id: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         glb_url = (f"/api/avatars/{self.id}/glb"
@@ -63,7 +69,11 @@ class Avatar:
                     "rest_pose": full_pose({}, self.rest_pose)},
             "clips": [clip.to_json() for clip in self.clips],
             "bones": self.bones,
+            "four_legged": self.four_legged,
             "joints_moved": self.joints_undo is not None,
+            # How the last move was made: "rebuild" or "pivot" (or None).
+            "joints_mode": self.joints_undo,
+            "creation": creations.to_json(self.creation_id),
         }
 
 

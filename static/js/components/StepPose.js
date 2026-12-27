@@ -2,7 +2,8 @@
 
 import { computed, ref } from "vue";
 import { api } from "../api.js";
-import { addClip, goTo, isModelClip, refreshBehaviours, state } from "../store.js";
+import { bothSidesKeyframes, hasOtherSide } from "../pose.js";
+import { addClip, avatarRest, goTo, isModelClip, refreshBehaviours, state } from "../store.js";
 import { AvatarCanvas } from "./AvatarCanvas.js";
 import { MoveBuilder } from "./MoveBuilder.js";
 import { JointEditor } from "./JointEditor.js";
@@ -45,6 +46,9 @@ export const StepPose = {
         const clip = await api.createPose(state.avatar.id, prompt.value,
           (fraction, msg) => { progress.value = fraction; message.value = msg; });
         addClip(clip);
+        // Show it: with the builder, combiner or joint dots open, the canvas
+        // shows those, and the new move would only appear in the list.
+        mode.value = "";
       } catch (err) {
         error.value = err.message;
       } finally {
@@ -63,6 +67,32 @@ export const StepPose = {
       setTimeout(() => { saved.value = null; }, 1800);
     }
 
+    // A new move: this one, then the same on the other side.
+    const BOTH_SIDES = " (both sides)";
+    const mirroring = ref(null);
+    const canMirror = (clip) => !clip.name.endsWith(BOTH_SIDES) && hasOtherSide(clip);
+    async function addOtherSide(clip) {
+      if (mirroring.value) return;
+      error.value = null;
+      const keyframes = bothSidesKeyframes(clip, avatarRest());
+      if (!keyframes.length) {
+        error.value = "That move is too long to play on both sides.";
+        return;
+      }
+      mirroring.value = clip.id;
+      try {
+        addClip(await api.createClip({
+          name: clip.name.slice(0, 60 - BOTH_SIDES.length) + BOTH_SIDES,
+          fps: clip.fps || 24, loop: true, keyframes,
+        }));
+        mode.value = "";
+      } catch (err) {
+        error.value = err.message;
+      } finally {
+        mirroring.value = null;
+      }
+    }
+
     // Built-in moves are saved as behaviours when the avatar loads and are
     // never trained, so they get neither button.
     const fromModel = isModelClip;
@@ -70,7 +100,7 @@ export const StepPose = {
     return {
       prompt, busy, progress, message, error, state, saved, fromModel,
       SUGGESTIONS, generate, saveAsBehaviour, goTo, building, builderPreview, mode,
-      jointMoves, jointCanvas,
+      jointMoves, jointCanvas, mirroring, addOtherSide, canMirror,
       resetJoints: () => jointCanvas.value?.resetJointMoves(),
       select: (clip) => { mode.value = ""; state.activeClip = clip; },
       open: (which) => {
@@ -145,6 +175,12 @@ export const StepPose = {
                        {{ clip.duration.toFixed(1) }}s</small>
               </div>
               <div class="clip-actions">
+                <button v-if="canMirror(clip)" class="ghost small"
+                        :disabled="Boolean(mirroring)"
+                        title="Make a move that does this, then the same on the other side"
+                        @click.stop="addOtherSide(clip)">
+                  {{ mirroring === clip.id ? 'Adding…' : '+ Other side' }}
+                </button>
                 <button v-if="!fromModel(clip)" class="ghost small"
                         @click.stop="saveAsBehaviour(clip)">
                   {{ saved === clip.id ? 'Saved!' : 'Save' }}

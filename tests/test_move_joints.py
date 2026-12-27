@@ -271,3 +271,53 @@ def test_a_four_legged_animal_gets_arm_and_leg_bones():
     assert aliases["joint_front_foot_right"] == "R_hand"
     assert aliases["joint_rear_knee_left"] == "L_knee"
     assert aliases["joint_rear_foot_right"] == "R_foot"
+
+
+# -- a seg_server that can't rebuild -----------------------------------------
+
+def test_a_404_from_joints_move_says_the_rebuild_is_unavailable():
+    # An older seg_server has no /joints/move route; a redeployed one may no
+    # longer have the record. Both answer 404.
+    from tests.test_real_rigging import not_found
+    from schemas import RebuildUnavailable
+    rigger, _opener = rigger_with([
+        ("/joints/move?classify_id=53281aae", not_found()),
+    ])
+    with pytest.raises(RebuildUnavailable):
+        rigger.move_joints("53281aae", {"joint_elbow_left": [0, 0, 0]},
+                           lambda *_: None)
+
+
+SEG_SERVER_SAMPLE = Path(__file__).parent.parent / "sample-glbs" / "aaf17890_rigged.glb"
+
+
+def test_when_seg_server_cannot_rebuild_the_joints_move_as_pivots(client, monkeypatch):
+    from schemas import RebuildUnavailable
+
+    class NoRebuild:
+        def move_joints(self, *_args, **_kwargs):
+            raise RebuildUnavailable("can't", detail="HTTP 404")
+
+    monkeypatch.setattr(app_module.providers, "get_rigger", lambda: NoRebuild())
+    glb = rewrite_glb_joint_names(SEG_SERVER_SAMPLE.read_bytes(), source_id="53281aae")
+    avatar = client.post("/api/avatars/glb", data={
+        "glb": (io.BytesIO(glb), "avatar.glb")}).get_json()
+    assert avatar["rig"]["joints_rebuild"] is True
+    places, skin = _skin_check(glb)
+    target = [places["L_elbow"][0] - 0.02, places["L_elbow"][1], places["L_elbow"][2] + 0.01]
+
+    done = _finish(client, client.post(f"/api/avatars/{avatar['id']}/joints", json={
+        "positions": {"L_elbow": target}}).get_json())
+
+    assert done["status"] == "done", done
+    assert done["result"]["joints_mode"] == "pivot"
+    after = app_module.store.get_avatar(avatar["id"]).rig.glb_bytes
+    new_places, new_skin = _skin_check(after)
+    assert new_places["L_elbow"] == pytest.approx(target, abs=1e-5)
+    for a, b in zip(new_skin, skin):
+        assert a == pytest.approx(b, abs=1e-4), "the skin must not move at rest"
+    # Undo puts the pivots back, without asking seg_server.
+    undone = _finish(client, client.post(f"/api/avatars/{avatar['id']}/joints",
+                                         json={"undo": True}).get_json())
+    assert undone["status"] == "done", undone
+    assert app_module.store.get_avatar(avatar["id"]).rig.glb_bytes == glb

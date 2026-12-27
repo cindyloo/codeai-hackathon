@@ -18,6 +18,7 @@ import pytest
 
 import app as app_module
 import export
+import gltf
 from pose_library import ARMS_DOWN_DEGREES, default_rest_pose
 from providers.mock.training import MockTrainer
 from rewards import (
@@ -61,6 +62,28 @@ def test_arms_rest_at_the_sides():
 ])
 def test_fins_wings_and_front_legs_stay_as_rigged(names):
     assert default_rest_pose(PERSON, names) == {}
+
+
+def test_a_four_legged_animal_says_its_arms_are_front_legs(client):
+    document, binary = gltf.read_glb(FIXTURE.read_bytes())
+    person = client.post("/api/avatars/glb", data={
+        "glb": (io.BytesIO(FIXTURE.read_bytes()), "person.glb")}).get_json()
+    assert person["four_legged"] is False
+
+    # The same skeleton under seg_server's names for a horse's joints.
+    names = {"hips": "joint_pelvis", "spine": "joint_spine",
+             "neck": "joint_neck", "head": "joint_head"}
+    for side, word in (("L", "left"), ("R", "right")):
+        for bones, end in ((("shoulder", "elbow", "hand"), "front"),
+                           (("hip", "knee", "foot"), "rear")):
+            for bone, joint in zip(bones, ("hip", "knee", "foot")):
+                names[f"{side}_{bone}"] = f"joint_{end}_{joint}_{word}"
+    for bone, index in gltf.resolve_bones(document).items():
+        document["nodes"][index]["name"] = names[bone]
+    horse = client.post("/api/avatars/glb", data={
+        "glb": (io.BytesIO(gltf.write_glb(document, binary)), "horse.glb")}).get_json()
+    assert horse["four_legged"] is True
+    assert {"L_shoulder", "R_hand", "L_hip"} <= set(horse["bones"])
 
 
 def test_no_arms_no_resting_arms():
