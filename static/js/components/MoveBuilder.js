@@ -13,30 +13,71 @@ import { api } from "../api.js";
 import { sequenceKeyframes } from "../pose.js";
 import { addClip, avatarRest, state } from "../store.js";
 
-// Each slider names the bone it moves (`bone`, prefixed with the part's
-// `side` for a limb), and shows only if the avatar's model has that bone: a
+// Each slider turns one bone (`bone`, prefixed with the part's `side` for a
+// limb) about one axis, and shows only if the avatar's model has that bone: a
 // pufferfish gets a tail and no legs, the broccoli no tail, a bird its wings
 // (as arms), legs and tail. A bird's leg has no knee, so no "Bend knee".
+//
+// `sign` is which way is positive. "mirror" is negative on the left and
+// positive on the right, and "mirror-" the reverse, so the same number does
+// the same thing on both sides: the left arm lies along -X, so raising it is
+// a negative Z rotation, and swinging it forward a positive Y one.
+//
+// Sliders marked `free` are the directions a body doesn't usually bend. They
+// show, and every slider turns all the way round, when "Bend any way" is on.
 const ARM = [
-  { id: "raise", label: "Raise", min: -80, max: 110, bone: "shoulder" },
-  { id: "swing", label: "Forward / back", min: -70, max: 70, bone: "shoulder" },
-  { id: "bend", label: "Bend elbow", min: 0, max: 130, bone: "elbow" },
+  { id: "raise", label: "Raise", min: -80, max: 110, bone: "shoulder", axis: "z", sign: "mirror" },
+  { id: "swing", label: "Forward / back", min: -70, max: 70, bone: "shoulder", axis: "y", sign: "mirror-" },
+  // Turns about the body's side-to-side line: a hanging arm swings forward,
+  // one held straight out twists.
+  { id: "roll", label: "Swing / twist", bone: "shoulder", axis: "x", sign: "-", free: true },
+  { id: "bend", label: "Bend elbow", min: 0, max: 130, bone: "elbow", axis: "z", sign: "mirror" },
+  { id: "elbow_y", label: "Elbow forward / back", bone: "elbow", axis: "y", sign: "mirror-", free: true },
+  { id: "elbow_x", label: "Twist elbow", bone: "elbow", axis: "x", sign: "-", free: true },
+  // The hand bone turns at the wrist (seg_server's joint_wrist, Mixamo's
+  // Hand): bends the same way as the elbow, + up in a T-pose.
+  { id: "wrist", label: "Bend wrist", min: -70, max: 70, bone: "hand", axis: "z", sign: "mirror" },
+  { id: "wrist_y", label: "Wrist forward / back", bone: "hand", axis: "y", sign: "mirror-", free: true },
+  { id: "wrist_x", label: "Twist wrist", bone: "hand", axis: "x", sign: "-", free: true },
 ];
 const LEG = [
-  { id: "swing", label: "Forward / back", min: -70, max: 70, bone: "hip" },
-  { id: "out", label: "Out to the side", min: 0, max: 45, bone: "hip" },
-  { id: "bend", label: "Bend knee", min: 0, max: 120, bone: "knee" },
+  { id: "swing", label: "Forward / back", min: -70, max: 70, bone: "hip", axis: "x", sign: "-" },
+  { id: "out", label: "Out to the side", min: 0, max: 45, bone: "hip", axis: "z", sign: "mirror" },
+  { id: "turn", label: "Turn leg out / in", bone: "hip", axis: "y", sign: "mirror", free: true },
+  { id: "bend", label: "Bend knee", min: 0, max: 120, bone: "knee", axis: "x" },
+  { id: "knee_z", label: "Knee out / in", bone: "knee", axis: "z", sign: "mirror", free: true },
+  { id: "knee_y", label: "Twist knee", bone: "knee", axis: "y", sign: "mirror", free: true },
+  // The foot bone turns at the ankle: + points the toes down, - lifts them.
+  { id: "point", label: "Point toes", min: -30, max: 50, bone: "foot", axis: "x" },
+  { id: "foot_z", label: "Ankle out / in", bone: "foot", axis: "z", sign: "mirror", free: true },
+  { id: "foot_y", label: "Turn foot out / in", bone: "foot", axis: "y", sign: "mirror", free: true },
 ];
+// A four-legged animal's front legs are its arm bones (providers/real/
+// rigging.py), but they point down like legs, so they turn like legs. They
+// also cross in front of each other, so "out" goes both ways.
+const FRONT_LEG_BONES = { hip: "shoulder", knee: "elbow", foot: "hand" };
+const FRONT_LEG = LEG.map((c) => ({
+  ...c, bone: FRONT_LEG_BONES[c.bone], ...(c.id === "out" ? { label: "Out / across", min: -45 } : {}),
+}));
 const PARTS = [
   { id: "body", label: "Whole body", controls: [
     // Percent of height: + is taller and thinner, - is shorter and wider.
     // Scales the whole model, so it needs no particular bone.
     { id: "stretch", label: "Stretch / squash", min: -40, max: 40, unit: "%" },
+    { id: "tip", label: "Tip forward / back", bone: "hips", axis: "x", free: true },
+    { id: "turn", label: "Turn around", bone: "hips", axis: "y", free: true },
+    { id: "lean", label: "Lean sideways", bone: "hips", axis: "z", free: true },
+    { id: "waist_x", label: "Waist forward / back", bone: "spine", axis: "x", free: true },
+    { id: "waist_y", label: "Twist waist", bone: "spine", axis: "y", free: true },
+    { id: "waist_z", label: "Waist sideways", bone: "spine", axis: "z", free: true },
   ] },
   { id: "head", label: "Head", controls: [
-    { id: "nod", label: "Nod", min: -40, max: 40, bone: "head" },
-    { id: "turn", label: "Turn", min: -70, max: 70, bone: "head" },
-    { id: "tilt", label: "Tilt", min: -35, max: 35, bone: "head" },
+    { id: "nod", label: "Nod", min: -40, max: 40, bone: "head", axis: "x" },
+    { id: "turn", label: "Turn", min: -70, max: 70, bone: "head", axis: "y" },
+    { id: "tilt", label: "Tilt", min: -35, max: 35, bone: "head", axis: "z" },
+    { id: "neck_x", label: "Neck forward / back", bone: "neck", axis: "x", free: true },
+    { id: "neck_y", label: "Turn neck", bone: "neck", axis: "y", free: true },
+    { id: "neck_z", label: "Neck sideways", bone: "neck", axis: "z", free: true },
   ] },
   { id: "L_arm", label: "Left arm", side: "L", controls: ARM },
   { id: "R_arm", label: "Right arm", side: "R", controls: ARM },
@@ -44,11 +85,25 @@ const PARTS = [
   { id: "R_leg", label: "Right leg", side: "R", controls: LEG },
   // It points straight back from the hips.
   { id: "tail", label: "Tail", controls: [
-    { id: "wag", label: "Wag", min: -45, max: 45, bone: "tail" },
-    { id: "lift", label: "Lift", min: -30, max: 30, bone: "tail" },
-    { id: "curl", label: "Curl the tip", min: -45, max: 45, bone: "tail_tip" },
+    { id: "wag", label: "Wag", min: -45, max: 45, bone: "tail", axis: "y" },
+    { id: "lift", label: "Lift", min: -30, max: 30, bone: "tail", axis: "x" },
+    { id: "twist", label: "Twist", bone: "tail", axis: "z", free: true },
+    { id: "curl", label: "Curl the tip", min: -45, max: 45, bone: "tail_tip", axis: "y" },
+    { id: "tip_x", label: "Lift the tip", bone: "tail_tip", axis: "x", free: true },
+    { id: "tip_z", label: "Twist the tip", bone: "tail_tip", axis: "z", free: true },
   ] },
 ];
+
+const FOUR_LEGGED = {
+  L_arm: { label: "Front left leg", controls: FRONT_LEG },
+  R_arm: { label: "Front right leg", controls: FRONT_LEG },
+  L_leg: { label: "Back left leg" },
+  R_leg: { label: "Back right leg" },
+};
+const FOUR_LEGGED_PARTS = PARTS.map((part) => ({ ...part, ...FOUR_LEGGED[part.id] }));
+
+/** Every part and slider for the current avatar's kind of body. */
+const allParts = () => (state.avatar?.four_legged ? FOUR_LEGGED_PARTS : PARTS);
 
 /** The contract bone a slider moves, or null for one that needs none. */
 function boneOf(part, control) {
@@ -56,22 +111,38 @@ function boneOf(part, control) {
   return part.side ? `${part.side}_${control.bone}` : control.bone;
 }
 
+/** +1 or -1: contract degrees per slider degree. */
+function signOf(part, control) {
+  const left = part.side === "L" ? -1 : 1;
+  return { "-": -1, mirror: left, "mirror-": -left }[control.sign] || 1;
+}
+
+/**
+ * How far a slider goes. Free, all the way round; the middle (Y) angle of an
+ * XYZ rotation only has to reach a quarter turn to cover every direction
+ * with the other two, and past it the numbers would read back differently.
+ */
+function rangeOf(control, free) {
+  if (!free || !control.axis) return { min: control.min, max: control.max };
+  return control.axis === "y" ? { min: -90, max: 90 } : { min: -180, max: 180 };
+}
+
 /** The parts and sliders for a model with these bones. */
-export function partsFor(bones) {
+export function partsFor(bones, free = false) {
   const has = new Set(bones);
-  return PARTS
+  return allParts()
     .map((part) => ({
       ...part,
       controls: part.controls.filter((c) => {
         const bone = boneOf(part, c);
-        return !bone || has.has(bone);
-      }),
+        return (free || !c.free) && (!bone || has.has(bone));
+      }).map((c) => ({ ...c, ...rangeOf(c, free) })),
     }))
     .filter((part) => part.controls.length);
 }
 
 function zeroValues() {
-  return Object.fromEntries(PARTS.map((part) => [
+  return Object.fromEntries(allParts().map((part) => [
     part.id, Object.fromEntries(part.controls.map((c) => [c.id, 0])),
   ]));
 }
@@ -88,27 +159,15 @@ function euler(q) {
 
 /**
  * A contract pose -> slider values: the inverse of toPose, so the sliders
- * can start from the avatar's resting pose. Rounded to whole degrees and
- * kept inside each slider's range.
+ * can start from the avatar's resting pose. In whole degrees.
  */
 function fromPose(pose) {
   const v = zeroValues();
-  const [hx, hy, hz] = euler(pose.head);
-  const [, lsy, lsz] = euler(pose.L_shoulder);
-  const [, rsy, rsz] = euler(pose.R_shoulder);
-  const [lhx, , lhz] = euler(pose.L_hip);
-  const [rhx, , rhz] = euler(pose.R_hip);
-  Object.assign(v.head, { nod: hx, turn: hy, tilt: hz });
-  Object.assign(v.L_arm, { swing: lsy, raise: -lsz, bend: -euler(pose.L_elbow)[2] });
-  Object.assign(v.R_arm, { swing: -rsy, raise: rsz, bend: euler(pose.R_elbow)[2] });
-  Object.assign(v.L_leg, { swing: -lhx, out: -lhz, bend: euler(pose.L_knee)[0] });
-  Object.assign(v.R_leg, { swing: -rhx, out: rhz, bend: euler(pose.R_knee)[0] });
-  const [tx, ty] = euler(pose.tail);
-  Object.assign(v.tail, { lift: tx, wag: ty, curl: euler(pose.tail_tip)[1] });
-  for (const part of PARTS) {
+  for (const part of allParts()) {
     for (const c of part.controls) {
-      const value = Math.round(v[part.id][c.id]);
-      v[part.id][c.id] = Math.min(c.max, Math.max(c.min, value)) || 0;
+      if (!c.axis) continue;
+      const angle = euler(pose[boneOf(part, c)])["xyz".indexOf(c.axis)];
+      v[part.id][c.id] = Math.round(signOf(part, c) * angle) || 0;
     }
   }
   return v;
@@ -124,26 +183,20 @@ function quat(x, y, z) {
   return [_quat.x, _quat.y, _quat.z, _quat.w];
 }
 
-/**
- * Slider values -> a contract pose. Left and right mirror each other: the
- * left arm lies along -X, so raising it is a negative Z rotation and swinging
- * it forward a positive Y one; the right arm is the opposite on both.
- */
+/** Slider values -> a contract pose. */
 function toPose(v) {
+  const angles = {};
+  for (const part of allParts()) {
+    for (const c of part.controls) {
+      if (!c.axis) continue;
+      (angles[boneOf(part, c)] ||= [0, 0, 0])["xyz".indexOf(c.axis)]
+        = signOf(part, c) * v[part.id][c.id];
+    }
+  }
   // Every bone, so nothing a previous move bent stays bent.
   return {
     ...avatarRest(),
-    head: quat(v.head.nod, v.head.turn, v.head.tilt),
-    L_shoulder: quat(0, v.L_arm.swing, -v.L_arm.raise),
-    R_shoulder: quat(0, -v.R_arm.swing, v.R_arm.raise),
-    L_elbow: quat(0, 0, -v.L_arm.bend),
-    R_elbow: quat(0, 0, v.R_arm.bend),
-    L_hip: quat(-v.L_leg.swing, 0, -v.L_leg.out),
-    R_hip: quat(-v.R_leg.swing, 0, v.R_leg.out),
-    L_knee: quat(v.L_leg.bend, 0, 0),
-    R_knee: quat(v.R_leg.bend, 0, 0),
-    tail: quat(v.tail.lift, v.tail.wag, 0),
-    tail_tip: quat(0, v.tail.curl, 0),
+    ...Object.fromEntries(Object.entries(angles).map(([bone, xyz]) => [bone, quat(...xyz)])),
   };
 }
 
@@ -234,10 +287,16 @@ export const MoveBuilder = {
 
     livePose();
 
-    const parts = computed(() => partsFor(state.avatar?.bones || []));
+    // "Bend any way": every joint in every direction. That is too many
+    // sliders to show at once, so then it's one body part at a time.
+    const free = ref(false);
+    const partId = ref("body");
+    const parts = computed(() => partsFor(state.avatar?.bones || [], free.value));
+    const shownParts = computed(() => (free.value
+      ? parts.value.filter((p) => p.id === partId.value) : parts.value));
 
     return {
-      parts, values, poses, name, busy, error,
+      parts, shownParts, free, partId, values, poses, name, busy, error,
       canSave: computed(() => poses.value.length > 0 && name.value.trim()),
       livePose, addPose, loadPose, removePose, resetSliders, play, save,
       makeRest, defaultRest, restSaved,
@@ -245,7 +304,18 @@ export const MoveBuilder = {
   },
   template: `
     <div class="move-builder">
-      <fieldset v-for="part in parts" :key="part.id">
+      <label class="free-toggle">
+        <input type="checkbox" v-model="free">
+        Bend any way
+        <span class="muted small">every joint, every direction</span>
+      </label>
+      <div v-if="free" class="chips" role="group" aria-label="Body part">
+        <button v-for="part in parts" :key="part.id" class="chip"
+                :class="{ active: part.id === partId }"
+                :aria-pressed="part.id === partId"
+                @click="partId = part.id">{{ part.label }}</button>
+      </div>
+      <fieldset v-for="part in shownParts" :key="part.id">
         <legend>{{ part.label }}</legend>
         <div v-for="c in part.controls" :key="c.id" class="slider-row">
           <label :for="part.id + '-' + c.id">{{ c.label }}</label>

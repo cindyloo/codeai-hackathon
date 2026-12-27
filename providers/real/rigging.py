@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 
 import config
 from providers.base import Progress, Rigger
-from schemas import BONES, OPTIONAL_BONES, ProviderError, Rig
+from schemas import BONES, OPTIONAL_BONES, ProviderError, RebuildUnavailable, Rig
 
 _JSON_CHUNK = b"JSON"
 _log = logging.getLogger(__name__)
@@ -144,11 +144,54 @@ _REMOTE_JOINT_ALIASES: dict[str, str] = {
     "joint_rear_knee_right": "R_knee",
     "joint_rear_foot_right": "R_foot",
 
+    # seg_server puts a wrist between elbow and hand, and an ankle between
+    # knee and foot (add_wrists_ankles). Its hand joint is at the fingertips
+    # and its foot joint mid-sole, so when there's a wrist, the wrist is
+    # what our hand bone means (as in a Mixamo rig, whose Hand is at the
+    # wrist) and turns the hand; the fingertip joint keeps its own name.
+    # See _ENDS_BEHIND for that.
+    "joint_wrist_left": "L_hand",
+    "joint_wrist_right": "R_hand",
+    "joint_ankle_left": "L_foot",
+    "joint_ankle_right": "R_foot",
+
     # seg_server adds a tail to fish and birds from the mesh (add_tail).
     "joint_tail_base": "tail",
     "joint_tail": "tail",
     "joint_tail_tip": "tail_tip",
 }
+
+
+#: Contract bone -> the seg_server joint that, when present, takes it over
+#: from the joint the alias table would otherwise give it: a wrist from the
+#: fingertip "hand", an ankle from the mid-sole "foot".
+_ENDS_BEHIND: dict[str, str] = {
+    "L_hand": "joint_wrist_left",
+    "R_hand": "joint_wrist_right",
+    "L_foot": "joint_ankle_left",
+    "R_foot": "joint_ankle_right",
+}
+
+
+#: Words in the names of joints seg_server adds to stored joints after the
+#: fact (add_tail, add_wrists_ankles), so an older cached rig may lack them.
+_NEW_JOINT_WORDS = frozenset({"tail", "wrist", "ankle"})
+
+
+def _may_lack_new_joints(names: set[str]) -> bool:
+    """Whether a rig with these (normalised) joint names might be missing a
+    tail, wrist or ankle seg_server would now add: no tail (it may be a fish
+    or bird), or an arm (leg) without its wrist (ankle)."""
+    if not any("tail" in n for n in names):
+        return True
+    for chain in ("elbow_left", "elbow_right"):
+        side = chain.rsplit("_", 1)[1]
+        if f"joint_{chain}" in names and f"joint_wrist_{side}" not in names:
+            return True
+    for side in ("left", "right"):
+        if f"joint_knee_{side}" in names and f"joint_ankle_{side}" not in names:
+            return True
+    return False
 
 
 def _glb_node_names(glb: bytes) -> list[str]:
@@ -298,14 +341,21 @@ def rewrite_glb_joint_names(glb_bytes: bytes, *, verify: bool = True,
                     f"skin {skin_number} references invalid joint {node_index!r}")
             joint_indices.append(node_index)
 
+    present = {_normalise_joint_name(nodes[i]["name"]) for i in joint_indices
+               if isinstance(nodes[i], dict) and isinstance(nodes[i].get("name"), str)}
     for node_index in set(joint_indices):
         node = nodes[node_index]
         if not isinstance(node, dict):
             raise GlbError(f"joint node {node_index} is not an object")
         name = node.get("name")
         if isinstance(name, str):
-            replacement = _REMOTE_JOINT_ALIASES.get(
-                _normalise_joint_name(name))
+            normalised = _normalise_joint_name(name)
+            replacement = _REMOTE_JOINT_ALIASES.get(normalised)
+            # A wrist (ankle) is the hand (foot) bone; the fingertip (sole)
+            # joint past it stays as seg_server named it.
+            behind = _ENDS_BEHIND.get(replacement or "")
+            if behind and behind != normalised and behind in present:
+                replacement = None
             if replacement:
                 _keep_remote_name(node, name)
                 node["name"] = replacement
@@ -505,7 +555,7 @@ class RealRigger(Rigger):
             "GET", f"/results/{encoded_id}/{encoded_id}_rigged.glb",
             deadline, _MAX_GLB_BYTES, missing_statuses=(404, 500))
         if cached is not None:
-            cached = self._with_tail(encoded_id, cached, deadline, progress)
+            cached = self._with_new_joints(encoded_id, cached, deadline, progress)
             progress(0.94, "Bringing your avatar home...")
             rig = self._make_rig(cached, encoded_id)
             progress(0.99, "Your avatar is ready!")
@@ -513,18 +563,22 @@ class RealRigger(Rigger):
 
         return None
 
-    def _with_tail(self, encoded_id: str, cached: bytes, deadline: float,
-                   progress: Progress) -> bytes:
-        """A cached fish or bird rigged before tails existed, re-rigged with one.
+    def _with_new_joints(self, encoded_id: str, cached: bytes, deadline: float,
+                         progress: Progress) -> bytes:
+        """A cached rig made before seg_server added tails, wrists and
+        ankles, re-rigged with them.
 
         Asks for the stored joints with cached_only, which never runs the
-        vision model: seg_server adds a tail to a fish's or bird's stored
-        joints on that call and marks its rig stale. If the joints now have a
-        tail the cached rig lacks, /rig rebuilds it in Blender. Anything else,
-        or any failure here, keeps the cached rig — this is an upgrade, never
-        a reason not to load an avatar.
+        vision model: seg_server adds a fish's or bird's tail, and a wrist
+        and ankle to each arm and leg, to the stored joints on that call and
+        marks the rig stale. If the joints now have one the cached rig
+        lacks, /rig rebuilds it in Blender. A rig that can't be missing any
+        (it has its tail and every limb its wrist or ankle) isn't asked
+        about. Anything else, or any failure here, keeps the cached rig —
+        this is an upgrade, never a reason not to load an avatar.
         """
-        if any("tail" in name.lower() for name in _glb_node_names(cached)):
+        have = {_normalise_joint_name(n) for n in _glb_node_names(cached)}
+        if not _may_lack_new_joints(have):
             return cached
         try:
             raw = self._request_bytes(
@@ -534,14 +588,18 @@ class RealRigger(Rigger):
             if raw is None:
                 return cached
             hints = json.loads(raw.decode("utf-8")).get("joint_hints") or []
-            if not any("tail" in str(h.get("name", "")).lower()
-                       for h in hints if isinstance(h, dict)):
+            added = {_normalise_joint_name(str(h.get("name", "")))
+                     for h in hints if isinstance(h, dict)} - have
+            added = {n for n in added if _NEW_JOINT_WORDS & set(n.split("_"))}
+            if not added:
                 return cached
-            progress(0.30, "Giving your avatar a tail...")
+            progress(0.30, "Giving your avatar a tail..."
+                     if any("tail" in n for n in added)
+                     else "Giving your avatar wrists and ankles...")
             return self._rig_and_download(
                 f"classify_id={encoded_id}", deadline, progress)
         except (ProviderError, ValueError, UnicodeDecodeError) as exc:
-            _log.warning("kept the cached rig for %s; tail upgrade failed: %s",
+            _log.warning("kept the cached rig for %s; joint upgrade failed: %s",
                          encoded_id, getattr(exc, "detail", "") or exc)
             return cached
 
@@ -616,10 +674,23 @@ class RealRigger(Rigger):
         deadline = self._start()
         encoded_id = quote(source_id, safe="")
         progress(0.05, "Putting the joints back..." if undo else "Moving the joints...")
-        self._request_json(
-            "POST", f"/joints/move?classify_id={encoded_id}"
-                    + ("&undo=true" if undo else ""),
-            deadline, json_body=None if undo else {"positions": positions})
+        path = f"/joints/move?classify_id={encoded_id}" + ("&undo=true" if undo else "")
+        body = None if undo else json.dumps(
+            {"positions": positions}, separators=(",", ":")).encode("utf-8")
+        # 404: a seg_server without /joints/move (older than the commit that
+        # added it), or one that no longer has this record (a redeploy wiped
+        # its results). Either way it can't rebuild, so say so distinctly.
+        answer = self._request_bytes(
+            "POST", path, deadline, _MAX_JSON_BYTES, body=body,
+            headers={"Accept": "application/json",
+                     **({} if body is None else {"Content-Type": "application/json"})},
+            missing_statuses=(404,))
+        if answer is None:
+            _log.warning("POST %s: 404, can't rebuild around moved joints", path)
+            raise RebuildUnavailable(
+                "The avatar builder can't rebuild this skeleton right now.",
+                detail=f"POST {path} returned HTTP 404: seg_server has no "
+                       f"/joints/move route or no record {source_id!r}")
         # force: the stored rig is the one with the joints where they were.
         downloaded = self._rig_and_download(
             f"classify_id={encoded_id}&force=true", deadline, progress)

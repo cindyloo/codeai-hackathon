@@ -53,9 +53,12 @@ export const api = {
   schema: () => request("/api/schema"),
 
   // -- phase 1 --------------------------------------------------------
-  async createAvatar(imageBlob, onProgress) {
+  // creationId: the render this image came from, so the 3D model is saved
+  // beside its drawing and picture.
+  async createAvatar(imageBlob, creationId, onProgress) {
     const form = new FormData();
     form.append("image", imageBlob, "sketch.png");
+    if (creationId) form.append("creation_id", creationId);
     const job = await request("/api/avatars", { method: "POST", body: form });
     return waitForJob(job, onProgress);
   },
@@ -92,9 +95,12 @@ export const api = {
     return response.blob();
   },
 
-  async renderSketch(imageBlob, prompt, style, onProgress) {
+  // drawingBlob is the drawing as it was drawn, kept as the saved copy;
+  // imageBlob is what the image model works from.
+  async renderSketch(imageBlob, drawingBlob, prompt, style, onProgress) {
     const form = new FormData();
     form.append("image", imageBlob, "sketch.png");
+    form.append("drawing", drawingBlob, "drawing.png");
     form.append("prompt", prompt);
     form.append("style", style);
     const job = await request("/api/renders", { method: "POST", body: form });

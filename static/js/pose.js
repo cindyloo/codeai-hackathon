@@ -242,3 +242,71 @@ export function combineClips(layers, restPose) {
   }
   return frames;
 }
+
+// -- the other side -----------------------------------------------------
+
+/** Seconds to ease between the resting pose and a move that starts or ends away from it. */
+const EASE_SECONDS = 0.5;
+/** The contract's limit on a clip's length (schemas.MAX_CLIP_DURATION). */
+const MAX_CLIP_SECONDS = 30;
+
+/**
+ * A pose as seen in a mirror: left and right swap, and every turn is
+ * reflected through the YZ plane (y and z flip), so a head turned left
+ * turns right. The same reflection as _term_symmetry() in rewards.py.
+ */
+export function mirrorPose(pose) {
+  return Object.fromEntries(Object.entries(pose).map(([bone, [x, y, z, w]]) => [
+    bone.replace(/^[LR]_/, (side) => (side === "L_" ? "R_" : "L_")),
+    [x, -y, -z, w],
+  ]));
+}
+
+/** Are two whole poses the same, to within about a degree on every bone? */
+const samePose = (a, b) => Object.keys({ ...a, ...b }).every(
+  (bone) => quatAngle(a[bone] || IDENTITY, b[bone] || IDENTITY) < 0.02);
+
+/** Would a move look different mirrored? Raising both arms wouldn't. */
+export function hasOtherSide(clip) {
+  return clip.keyframes.some((k) => !samePose(k.pose, mirrorPose(k.pose)));
+}
+
+/**
+ * A move, then the same move on the other side: wave with one hand, then
+ * the other. Each half starts and ends at rest, easing there if the move
+ * doesn't, so one side finishes before the other begins and the whole loops.
+ *
+ * Returns keyframes for a clip, or [] if they'd be longer than a clip can be.
+ */
+export function bothSidesKeyframes(clip, restPose) {
+  const played = performableClip(clip, restPose);
+  let frames = played.keyframes.map((k) => ({ ...k, pose: { ...restPose, ...k.pose } }));
+  // Each half may gain a frame at either end; both must fit in one clip.
+  const most = MAX_KEYFRAMES / 2 - 2;
+  if (frames.length > most) {
+    const whole = { keyframes: frames, loop: false };
+    const [start, end] = [frames[0].t, frames.at(-1).t];
+    frames = Array.from({ length: most }, (_, i) => {
+      const t = start + ((end - start) * i) / (most - 1);
+      return { t, pose: samplePose(whole, t), stretch: sampleStretch(whole, t) };
+    });
+  }
+
+  const atRest = (k) => !k.stretch && samePose(k.pose, restPose);
+  const out = [];
+  for (const half of [frames, frames.map((k) => ({ ...k, pose: mirrorPose(k.pose) }))]) {
+    const from = out.length ? out.at(-1).t : 0;
+    const eased = !atRest(half[0]);
+    if (eased && !out.length) out.push({ t: 0, pose: { ...restPose } });
+    const shift = from + (eased ? EASE_SECONDS : 0) - half[0].t;
+    // The second half's first frame is the rest the first half ended on.
+    for (const k of eased || !out.length ? half : half.slice(1)) {
+      out.push({ ...k, t: k.t + shift });
+    }
+    if (!atRest(half.at(-1))) {
+      out.push({ t: out.at(-1).t + EASE_SECONDS, pose: { ...restPose } });
+    }
+  }
+  if (out.at(-1).t > MAX_CLIP_SECONDS) return [];
+  return out.map((k) => ({ ...k, t: Math.round(k.t * 1000) / 1000 }));
+}

@@ -163,6 +163,12 @@ class ProviderError(Exception):
         self.detail = detail
 
 
+class RebuildUnavailable(ProviderError):
+    """The rigger can't rebuild this rig around moved joints: the service
+    has no joint-moving endpoint, or no longer has the record. The caller
+    can still move the joints as pivots (gltf.move_joint_pivots)."""
+
+
 class ContractError(ValueError):
     """A provider returned something that violates this module's schema."""
 

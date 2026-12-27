@@ -2,7 +2,7 @@
 
 import { computed, onMounted, ref } from "vue";
 import { api } from "../api.js";
-import { generatePosedAvatar, setAvatar, goTo } from "../store.js";
+import { generatePosedAvatar, setAvatar, goTo, state } from "../store.js";
 
 export const StepSketch = {
   setup() {
@@ -26,6 +26,7 @@ export const StepSketch = {
     const tool = ref("pen"); // "pen" | "eraser"
     const undoStack = ref([]);
     let renderedBlob = null;
+    let renderedCreation = null; // the saved copies renderedBlob belongs to
     let ctx = null;
     let drawing = false;
 
@@ -190,18 +191,21 @@ export const StepSketch = {
 
     function clearRenderedImage() {
       renderedBlob = null;
+      renderedCreation = null;
       renderedImage.value = null;
       renderError.value = null;
     }
 
-    async function drawingBlob(report) {
+    // The canvas as drawn, and the version the image model works from.
+    async function drawingBlobs(report) {
       const raw = await new Promise((resolve) =>
         canvas.value.toBlob(resolve, "image/png"));
-      return hasPhoto.value ? raw : (await cleanUpDrawing(raw, report)).blob;
+      const image = hasPhoto.value ? raw : (await cleanUpDrawing(raw, report)).blob;
+      return { raw, image };
     }
 
-    async function createAvatarFromImage(imageBlob, onProgress) {
-      const avatar = await api.createAvatar(imageBlob, onProgress);
+    async function createAvatarFromImage(imageBlob, creationId, onProgress) {
+      const avatar = await api.createAvatar(imageBlob, creationId, onProgress);
       setAvatar(avatar);
       return avatar;
     }
@@ -212,7 +216,7 @@ export const StepSketch = {
       error.value = null;
       progress.value = 0;
       try {
-        await createAvatarFromImage(renderedBlob, (fraction, msg) => {
+        await createAvatarFromImage(renderedBlob, renderedCreation?.id, (fraction, msg) => {
           progress.value = fraction;
           message.value = msg;
         });
@@ -242,12 +246,14 @@ export const StepSketch = {
       renderProgress.value = 0;
       clearRenderedImage();
       try {
-        const imageBlob = await drawingBlob(
+        const { raw, image } = await drawingBlobs(
           (text) => { renderMessage.value = text; });
-        const result = await api.renderSketch(imageBlob, renderPrompt.value,
+        const result = await api.renderSketch(image, raw, renderPrompt.value,
           renderStyle.value,
           (fraction, msg) => { renderProgress.value = fraction; renderMessage.value = msg; });
         renderedBlob = renderedResultBlob(result);
+        renderedCreation = result.creation;
+        state.creation = result.creation;
         renderedImage.value = `data:image/${result.output_format};base64,${result.image_base64}`;
       } catch (err) {
         renderError.value = err.message;

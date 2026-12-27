@@ -25,6 +25,9 @@ export const state = reactive({
   providers: {},      // which of the three are mock vs real
   step: "sketch",
   avatar: null,
+  // The copies the server saved of what is being made: { id, copies: { kind:
+  // url } }. Set by a render, then by the avatar built from it.
+  creation: null,
   clips: [],          // every move generated this session
   activeClip: null,   // the one being previewed / trained
   behaviours: [],
@@ -96,6 +99,7 @@ let tposeGeneration = 0;
 
 export function setAvatar(avatar) {
   state.avatar = avatar;
+  state.creation = avatar.creation || null;
   // Animations that came inside the avatar's GLB are moves from the start.
   state.clips = [...(avatar.clips || [])];
   state.activeClip = null;

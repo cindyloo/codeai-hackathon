@@ -8,7 +8,12 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from providers.real.rigging import GlbError, RealRigger, rewrite_glb_joint_names
+from providers.real.rigging import (
+    GlbError,
+    RealRigger,
+    remote_joint_names,
+    rewrite_glb_joint_names,
+)
 from schemas import ARM_BONES, BONES, LEG_BONES, ProviderError
 
 REMOTE_NAMES = {
@@ -674,3 +679,73 @@ def test_glb_rewriter_rejects_malformed_files(
 ):
     with pytest.raises(GlbError):
         rewrite_glb_joint_names(mutate(make_glb()))
+
+
+# -- wrists and ankles ---------------------------------------------------------
+
+SEG_ARM_LEG = [
+    "joint_root", "joint_pelvis", "joint_spine", "joint_neck", "joint_head",
+    "joint_shoulder_left", "joint_elbow_left", "joint_hand_left",
+    "joint_shoulder_right", "joint_elbow_right", "joint_hand_right",
+    "joint_hip_left", "joint_knee_left", "joint_foot_left",
+    "joint_hip_right", "joint_knee_right", "joint_foot_right"]
+WRISTS_ANKLES = ["joint_wrist_left", "joint_wrist_right",
+                 "joint_ankle_left", "joint_ankle_right"]
+
+
+def test_a_wrist_is_the_hand_bone_and_an_ankle_the_foot():
+    # seg_server's hand joint is at the fingertips and its foot mid-sole;
+    # with a wrist and an ankle, those turn the hand and foot.
+    document, _ = read_glb(rewrite_glb_joint_names(_skin_glb(SEG_ARM_LEG + WRISTS_ANKLES)))
+    by_name = {n["name"]: n for n in document["nodes"]}
+    assert by_name["L_hand"]["extras"]["remote_name"] == "joint_wrist_left"
+    assert by_name["R_hand"]["extras"]["remote_name"] == "joint_wrist_right"
+    assert by_name["L_foot"]["extras"]["remote_name"] == "joint_ankle_left"
+    assert by_name["R_foot"]["extras"]["remote_name"] == "joint_ankle_right"
+    # The fingertip and sole joints stay as they were, and can still be
+    # moved by hand (remote_joint_names knows them).
+    for name in ("joint_hand_left", "joint_hand_right",
+                 "joint_foot_left", "joint_foot_right"):
+        assert name in by_name
+    names = remote_joint_names(rewrite_glb_joint_names(_skin_glb(SEG_ARM_LEG + WRISTS_ANKLES)))
+    assert names["joint_hand_left"] == "joint_hand_left"
+    assert names["L_hand"] == "joint_wrist_left"
+
+
+def test_without_a_wrist_the_hand_joint_is_still_the_hand_bone():
+    document, _ = read_glb(rewrite_glb_joint_names(_skin_glb(SEG_ARM_LEG)))
+    names = {n["name"] for n in document["nodes"]}
+    assert {"L_hand", "R_hand", "L_foot", "R_foot"} <= names
+    assert "joint_hand_left" not in names
+
+
+def test_a_cached_rig_without_wrists_is_rerigged_with_them():
+    old, new = _skin_glb(SEG_ARM_LEG), _skin_glb(SEG_ARM_LEG + WRISTS_ANKLES)
+    rigger, opener = rigger_with([
+        ("/classify", {"category": "humanoid", "classify_id": "kid-1"}),
+        ("/results/kid-1/kid-1_rigged.glb", old),
+        ("/infer_joints?classify_id=kid-1&cached_only=true",
+         {"joint_hints": [{"name": n} for n in SEG_ARM_LEG + WRISTS_ANKLES]}),
+        ("/rig?classify_id=kid-1", {
+            "status": "completed",
+            "rigged_url": "http://worker.internal/files/rigged.glb"}),
+        ("/files/rigged.glb", new),
+    ])
+
+    rig = rigger.rig(b"png", "image/png", lambda *_: None)
+
+    assert "joint_hand_left" in _skin_names(rig.glb_bytes)
+    assert opener.responses == []
+
+
+def test_a_cached_rig_with_wrists_and_ankles_is_used_as_it_is():
+    # Nothing it could lack but a tail, and a kid has none: still one
+    # lookup, and no rebuild.
+    rigger, opener = rigger_with([
+        ("/classify", {"category": "humanoid", "classify_id": "kid-2"}),
+        ("/results/kid-2/kid-2_rigged.glb", _skin_glb(SEG_ARM_LEG + WRISTS_ANKLES)),
+        ("/infer_joints?classify_id=kid-2&cached_only=true",
+         {"joint_hints": [{"name": n} for n in SEG_ARM_LEG + WRISTS_ANKLES]}),
+    ])
+    rigger.rig(b"png", "image/png", lambda *_: None)
+    assert opener.responses == []

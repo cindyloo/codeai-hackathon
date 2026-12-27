@@ -64,10 +64,25 @@ Bone name → local rotation relative to rest, quaternion `[x, y, z, w]`.
 | Swing arms forward/back | about Y (+Y = left arm forward, right arm back) |
 | Swing leg forward | negative X |
 | Bend knee | positive X |
+| Bend wrist (`L_hand`, `R_hand`) | about Z like the elbow: `L_hand` z = -30 lifts the left hand in a T-pose, `R_hand` z = +30 the right |
+| Point toes (`L_foot`, `R_foot`) | positive X points them down, negative lifts them |
 | Spread legs | `L_hip` z = -25, `R_hip` z = +25 |
 | Lean forward | `spine` x = +30 |
 
 Rotating an arm about X has no effect; the arm lies along the X axis.
+
+A pose may turn any bone about any axis, to any angle; nothing here is a
+limit. The Teach sliders show the usual directions, and **Bend any way**
+shows all three for every bone, a full turn each. Training searches only
+`ARTICULATED_BONES`, so turns of the hips, hands, feet and tail tip play and
+save but are not learned.
+
+`L_hand` and `L_foot` turn at the wrist and ankle. seg_server's skeleton
+has `joint_wrist_*` and `joint_ankle_*` for that (its `joint_hand_*` is at
+the fingertips and `joint_foot_*` mid-sole); the rename makes the wrist
+`L_hand` and the ankle `L_foot` and leaves the fingertip and sole joints
+with their seg_server names. A rig from before seg_server added them is
+re-rigged with them the next time it loads from the cache.
 
 ### Resting pose
 
@@ -367,8 +382,9 @@ PROVIDER_POSING=real flask --app app run
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/schema` | bone tree, rest pose, reward labels, active providers |
-| POST | `/api/renders` | multipart `image`, `prompt` → job → rendered PNG |
-| POST | `/api/avatars` | multipart rendered `image` → rigging job |
+| POST | `/api/renders` | multipart `image`, `prompt`, optional `drawing` (the original, for the saved copy) → job → rendered PNG + `creation` (the saved copies: `{id, copies: {kind: url}}`) |
+| POST | `/api/avatars` | multipart rendered `image`, optional `creation_id` from its render → rigging job |
+| GET | `/api/creations/<id>/<kind>` | download a saved copy; `kind` is `drawing`, `picture`, `model` or `posed` |
 | GET | `/api/avatars/<id>` | avatar record including rig |
 | GET | `/api/avatars/<id>/image` | the rendered image supplied to rigging |
 | GET | `/api/avatars/<id>/glb` | GLB bytes when `format == "glb"` |

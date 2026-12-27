@@ -192,6 +192,11 @@ LIBRARY: list[tuple[tuple[str, ...], str, callable, bool]] = [
 SPREAD_LIMB_WORDS = ("fin", "wing", "front_")
 
 
+def is_four_legged(joint_names) -> bool:
+    """Whether seg_server's joint names say its "arms" are front legs."""
+    return any("front_" in name.lower() for name in joint_names)
+
+
 def default_rest_pose(bones, joint_names=()) -> dict[str, list[float]]:
     """An avatar's resting pose to start from: arms at its sides.
 

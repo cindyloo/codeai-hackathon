@@ -39,7 +39,7 @@ export const JointEditor = {
         // Same avatar, new skeleton: keep its moves, swap its rig.
         state.avatar = { ...state.avatar, rig: avatar.rig, bones: avatar.bones,
                          joints_moved: avatar.joints_moved };
-        done.value = doneMessage;
+        done.value = typeof doneMessage === "function" ? doneMessage(avatar) : doneMessage;
         emit("rebuilt");
       } catch (err) {
         error.value = err.message;
@@ -48,9 +48,15 @@ export const JointEditor = {
       }
     }
 
-    const save = () => send({ positions: props.moves }, rebuild.value
-      ? "Done! The skeleton was rebuilt with your joints."
-      : "Done! The joints turn about their new places now.");
+    // Say what happened, not what was asked: when the avatar builder can't
+    // rebuild, the server moves the joints as pivots instead.
+    const save = () => send({ positions: props.moves }, (avatar) =>
+      avatar.joints_mode === "rebuild"
+        ? "Done! The skeleton was rebuilt with your joints."
+        : rebuild.value
+          ? "The avatar builder couldn't rebuild the skeleton, so the joints " +
+            "just moved: each turns about its new place."
+          : "Done! The joints turn about their new places now.");
     const undo = () => send({ undo: true }, "The joints are back where they were.");
 
     return { busy, progress, message, error, done, movable, rebuild, moved, state,

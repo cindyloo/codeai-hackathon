@@ -77,6 +77,10 @@ body {
 
 .steps { display: flex; gap: .5rem; flex-wrap: wrap; }
 
+.saved-copies {
+  display: flex; flex-wrap: wrap; gap: .5rem; align-items: center;
+  justify-content: flex-end; padding: .5rem 1rem 0;
+}
 .tpose-status { margin-left: auto; display: flex; align-items: center; }
 .step-tab {
   display: grid; grid-template-columns: auto auto; gap: 0 .55rem;
@@ -577,6 +581,8 @@ input[type="range"] { width: 100%; accent-color: var(--brand); }
   padding: .3rem .9rem .4rem;
 }
 .move-builder legend { font-weight: 800; padding: 0 .3rem; }
+.free-toggle { display: flex; align-items: center; gap: .5rem; margin-top: .8rem; font-weight: 700; }
+.move-builder .chip.active { background: var(--brand); color: #fff; }
 .move-builder .pose-chip { display: inline-flex; gap: .2rem; padding: .15rem; }
 .speed-row { margin-top: .7rem; }
 
