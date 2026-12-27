@@ -647,6 +647,7 @@ export class Viewport {
     // Every bone, so one a pose leaves out stands at rest rather than
     // staying wherever the last pose put it.
     if (this.restPose) pose = { ...this.restPose, ...pose };
+    if (target === this.bones) this.currentPose = pose;
     if (this.bindWorld && target === this.bones) {
       this.#applyPoseGlb(pose, this.bones, this.bindWorld);
       return;
@@ -778,6 +779,11 @@ export class Viewport {
     }
   }
 
+  /** What is on screen: the GLB's scene, or the stick figure. */
+  get figure() {
+    return this.stretchBase?.figure || this.glbGroup;
+  }
+
   /** Show the current clip's pose and stretch at `seconds`. */
   #showClipAt(seconds) {
     this.applyPose(samplePose(this.clip, seconds));
@@ -811,6 +817,7 @@ export class Viewport {
    * its volume. Matches gltf.stretch_scale on the server.
    */
   setStretch(stretch = 0) {
+    this.currentStretch = stretch;
     const base = this.stretchBase;
     if (!base) return;
     const tall = 1 + stretch;

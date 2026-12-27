@@ -125,6 +125,19 @@ export const api = {
     return waitForJob(job, onProgress);
   },
 
+  // Things to ask this avatar to do; the server may ask a language model.
+  async thinkOfIdeas(avatarId) {
+    const job = await request(`/api/avatars/${avatarId}/ideas`, { method: "POST" });
+    return (await waitForJob(job)).ideas;
+  },
+
+  // Moves other people kept that suit this avatar's skeleton: [{ id, name }].
+  learnedMoves: async (avatarId) =>
+    (await request(`/api/avatars/${avatarId}/learned`)).moves,
+  // One of them, as a clip for this avatar.
+  useLearnedMove: (avatarId, moveId) =>
+    request(`/api/avatars/${avatarId}/learned/${moveId}`, { method: "POST" }),
+
   getClip: (id) => request(`/api/clips/${id}`),
 
   // A move built by hand on the Teach step's sliders.

@@ -83,7 +83,15 @@ class Poser(ABC):
 
         Only names in schemas.BONES are accepted — an unknown bone raises,
         loudly and immediately.
+
+        ``rig.body`` (bodies.Body, or None) says what the avatar is. Author
+        for a figure facing +Z; the app turns the result for one that doesn't.
         """
+
+    def ideas(self, rig: Rig) -> list[str]:
+        """Short things to ask this avatar to do ("rears up"), or [] to leave
+        the ones the app already has. May be slow. Optional."""
+        return []
 
 
 class Trainer(ABC):

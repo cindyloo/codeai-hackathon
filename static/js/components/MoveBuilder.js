@@ -8,7 +8,7 @@
 // sliders move, or the poses played as a clip.
 
 import * as THREE from "three";
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { api } from "../api.js";
 import { sequenceKeyframes } from "../pose.js";
 import { addClip, avatarRest, state } from "../store.js";
@@ -159,15 +159,16 @@ function euler(q) {
 
 /**
  * A contract pose -> slider values: the inverse of toPose, so the sliders
- * can start from the avatar's resting pose. In whole degrees.
+ * can start from the avatar's resting pose, or follow it being dragged. To a
+ * tenth of a degree: whole ones make a dragged hand jitter.
  */
 function fromPose(pose) {
   const v = zeroValues();
   for (const part of allParts()) {
     for (const c of part.controls) {
       if (!c.axis) continue;
-      const angle = euler(pose[boneOf(part, c)])["xyz".indexOf(c.axis)];
-      v[part.id][c.id] = Math.round(signOf(part, c) * angle) || 0;
+      const angle = euler(turned(pose[boneOf(part, c)], true))["xyz".indexOf(c.axis)];
+      v[part.id][c.id] = Math.round(signOf(part, c) * angle * 10) / 10 || 0;
     }
   }
   return v;
@@ -175,6 +176,19 @@ function fromPose(pose) {
 
 /** The sliders for how the avatar stands at rest. */
 const restValues = () => fromPose(avatarRest());
+
+/**
+ * A four-legged animal drawn side-on faces along X, not +Z. Its sliders work
+ * as if it faced front; this turns a rotation from that to the way it faces
+ * (or `back`), as Body.turned does on the server.
+ */
+function turned(q, back = false) {
+  const facing = state.avatar?.facing || 0;
+  if (!facing || !q) return q;
+  const turn = new THREE.Quaternion(...quat(0, back ? -facing : facing, 0));
+  return turn.clone().multiply(new THREE.Quaternion(...q))
+    .multiply(turn.clone().invert()).toArray();
+}
 
 /** XYZ Euler degrees -> [x, y, z, w], matching rewards.quat_from_euler. */
 function quat(x, y, z) {
@@ -196,7 +210,7 @@ function toPose(v) {
   // Every bone, so nothing a previous move bent stays bent.
   return {
     ...avatarRest(),
-    ...Object.fromEntries(Object.entries(angles).map(([bone, xyz]) => [bone, quat(...xyz)])),
+    ...Object.fromEntries(Object.entries(angles).map(([bone, xyz]) => [bone, turned(quat(...xyz))])),
   };
 }
 
@@ -206,8 +220,10 @@ const toStretch = (v) => v.body.stretch / 100;
 const copy = (values) => JSON.parse(JSON.stringify(values));
 
 export const MoveBuilder = {
+  // The pose the avatar was just dragged into, on the canvas.
+  props: { dragged: { type: Object, default: null } },
   emits: ["preview", "saved"],
-  setup(_props, { emit }) {
+  setup(props, { emit }) {
     const values = reactive(restValues());
     const poses = ref([]);         // captured slider snapshots
     const name = ref("My move");
@@ -216,6 +232,15 @@ export const MoveBuilder = {
 
     const livePose = () => emit("preview", {
       pose: toPose(values), stretch: toStretch(values), clip: null,
+    });
+
+    // Dragging the body moves the sliders, so the two always agree.
+    watch(() => props.dragged, (pose) => {
+      if (!pose) return;
+      const next = fromPose(pose);
+      next.body.stretch = values.body.stretch;
+      Object.assign(values, next);
+      livePose();
     });
 
     const keyframes = () => sequenceKeyframes(
@@ -322,7 +347,7 @@ export const MoveBuilder = {
           <input :id="part.id + '-' + c.id" type="range"
                  :min="c.min" :max="c.max" step="1"
                  v-model.number="values[part.id][c.id]" @input="livePose">
-          <output>{{ values[part.id][c.id] }}{{ c.unit || '°' }}</output>
+          <output>{{ Math.round(values[part.id][c.id]) }}{{ c.unit || '°' }}</output>
         </div>
       </fieldset>
 

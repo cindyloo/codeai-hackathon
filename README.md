@@ -95,6 +95,26 @@ a copy** at the top of the page downloads the drawing, picture and model. On a
 host with a temporary disk the folders are lost on restart unless `DATA_DIR` is
 on a persistent volume.
 
+## Posing by hand
+
+In Teach > Build a move by hand, pull any part of the avatar and the joints
+above it turn to follow, live (`static/js/drag.js`); the sliders move to match.
+Dragging the background turns the model. Bones turn but don't move apart, so a
+part can go only as far as its limb reaches.
+
+## Moves that fit the body
+
+`bodies.py` reads what kind of body an avatar has from its skeleton (person,
+four-legged, winged, fish, other), which way each bone points and what was
+drawn. Typed moves, the suggestions on Teach and the language model's prompt
+all use it, so "walk" on a horse is a four-legged walk.
+
+Saving a move on Teach also keeps it in `DATA_DIR/moves`, and it is offered to
+any later character whose skeleton has the bones it turns pointing much the
+same way (`move_library.py`). Drawings, prompts and typed names are not kept:
+moves are named from a fixed word list or the parts they move. Like saved
+copies, they last only as long as the disk does.
+
 ## Deploy
 
 Heroku, via the `Procfile` / `.python-version` / `app.json` in this repo:

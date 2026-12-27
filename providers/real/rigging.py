@@ -12,6 +12,7 @@ import logging
 import struct
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
@@ -446,7 +447,7 @@ class RealRigger(Rigger):
 
         cached = self._cached_rig(encoded_id, deadline, progress)
         if cached is not None:
-            return cached
+            return self._named(cached, classification)
 
         progress(0.14, "Posing your character for its new skeleton...")
         augmentation = self._request_json(
@@ -490,7 +491,8 @@ class RealRigger(Rigger):
             ),
             message="Building the 3D shape...")
 
-        return self._joints_and_rig(classify_query, deadline, progress)
+        return self._named(
+            self._joints_and_rig(classify_query, deadline, progress), classification)
 
     def rig_glb(self, glb_bytes: bytes, progress: Progress) -> Rig:
         """Rig an uploaded GLB that has a mesh but no skeleton.
@@ -511,8 +513,14 @@ class RealRigger(Rigger):
 
         cached = self._cached_rig(encoded_id, deadline, progress)
         if cached is not None:
-            return cached
-        return self._joints_and_rig(f"classify_id={encoded_id}", deadline, progress)
+            return self._named(cached, classification)
+        return self._named(self._joints_and_rig(
+            f"classify_id={encoded_id}", deadline, progress), classification)
+
+    def _named(self, rig: Rig, classification: dict[str, Any]) -> Rig:
+        """The rig, with what seg_server saw in the drawing."""
+        seen = self._find_value(classification, "object_type")
+        return replace(rig, subject=seen if isinstance(seen, str) else "")
 
     def _start(self) -> float:
         """Check the service is configured; return the overall deadline."""

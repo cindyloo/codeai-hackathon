@@ -206,6 +206,11 @@ class Rig:
     #: The rigger's own id for this rig (seg_server's classify_id), so its
     #: joints can be moved by hand and re-rigged. Empty when unknown.
     source_id: str = ""
+    #: What the rigger saw in the drawing ("horse"). Empty when unknown.
+    subject: str = ""
+    #: The avatar's body (bodies.Body), filled in by the app for the poser;
+    #: a rigger leaves it alone.
+    body: Any = None
 
     def to_json(self, glb_url: str | None = None) -> dict[str, Any]:
         return {
