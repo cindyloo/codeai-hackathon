@@ -1,6 +1,6 @@
 // Phase 2 — describe a move in words, get a clip of poses back.
 
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { api } from "../api.js";
 import { bothSidesKeyframes, hasOtherSide } from "../pose.js";
 import { addClip, avatarRest, goTo, isModelClip, refreshBehaviours, state } from "../store.js";
@@ -9,20 +9,29 @@ import { MoveBuilder } from "./MoveBuilder.js";
 import { JointEditor } from "./JointEditor.js";
 import { MoveCombiner } from "./MoveCombiner.js";
 
-const SUGGESTIONS = [
-  "waves arms in the air",
-  "waves hello",
-  "jumps up high",
-  "does a star jump",
-  "walks along",
-  "does a silly dance",
-  "takes a bow",
-];
+// Ideas thought of for an avatar, so coming back to Teach doesn't ask again.
+const thoughtOf = new Map();
 
 export const StepPose = {
   components: { AvatarCanvas, JointEditor, MoveBuilder, MoveCombiner },
   setup() {
-    const prompt = ref("waves arms in the air");
+    // What this body can do: the server's list at once, then better ones if
+    // its language model has any.
+    const ideas = ref(thoughtOf.get(state.avatar.id) || state.avatar.ideas || []);
+    const learned = ref([]);       // other people's moves that suit it
+    const learning = ref(null);
+    onMounted(async () => {
+      const { id } = state.avatar;
+      // Extras: without them the step still works, so failures stay quiet.
+      api.learnedMoves(id).then((moves) => { learned.value = moves; }).catch(() => {});
+      if (thoughtOf.has(id)) return;
+      try {
+        const found = await api.thinkOfIdeas(id);
+        thoughtOf.set(id, found);
+        ideas.value = found;
+      } catch { /* the first list stays */ }
+    });
+    const prompt = ref(ideas.value[0] || "");
     const busy = ref(false);
     const progress = ref(0);
     const message = ref("");
@@ -34,6 +43,7 @@ export const StepPose = {
     // it into dots to drag.
     const mode = ref("");
     const building = computed(() => mode.value === "build" || mode.value === "combine");
+    const dragged = ref(null);
     const jointMoves = ref({});
     const jointCanvas = ref(null);
     const builderPreview = ref({ pose: null, clip: null });
@@ -93,18 +103,33 @@ export const StepPose = {
       }
     }
 
+    async function useLearned(move) {
+      if (learning.value) return;
+      learning.value = move.id;
+      error.value = null;
+      try {
+        addClip(await api.useLearnedMove(state.avatar.id, move.id));
+        mode.value = "";
+      } catch (err) {
+        error.value = err.message;
+      } finally {
+        learning.value = null;
+      }
+    }
+
     // Built-in moves are saved as behaviours when the avatar loads and are
     // never trained, so they get neither button.
     const fromModel = isModelClip;
 
     return {
       prompt, busy, progress, message, error, state, saved, fromModel,
-      SUGGESTIONS, generate, saveAsBehaviour, goTo, building, builderPreview, mode,
-      jointMoves, jointCanvas, mirroring, addOtherSide, canMirror,
+      ideas, learned, learning, useLearned, generate, saveAsBehaviour, goTo, building, builderPreview, mode,
+      dragged, jointMoves, jointCanvas, mirroring, addOtherSide, canMirror,
       resetJoints: () => jointCanvas.value?.resetJointMoves(),
       select: (clip) => { mode.value = ""; state.activeClip = clip; },
       open: (which) => {
         builderPreview.value = { pose: null, clip: null };
+        dragged.value = null;
         mode.value = mode.value === which ? "" : which;
       },
       builderSaved: () => { mode.value = ""; },
@@ -122,7 +147,7 @@ export const StepPose = {
       <div class="split">
         <div class="panel">
           <div class="prompt-row">
-            <input v-model="prompt" placeholder="e.g. waves arms in the air"
+            <input v-model="prompt" :placeholder="'e.g. ' + (ideas[0] || 'nods')"
                    @keyup.enter="generate" :disabled="busy">
             <button class="primary" :disabled="busy || !prompt.trim()"
                     @click="generate">
@@ -131,9 +156,19 @@ export const StepPose = {
           </div>
 
           <div class="chips">
-            <button v-for="s in SUGGESTIONS" :key="s" class="chip"
+            <button v-for="s in ideas" :key="s" class="chip"
                     :disabled="busy" @click="use(s)">{{ s }}</button>
           </div>
+
+          <template v-if="learned.length">
+            <h4>Learned from characters like yours</h4>
+            <div class="chips">
+              <button v-for="m in learned" :key="m.id" class="chip"
+                      :disabled="busy || Boolean(learning)"
+                      :title="m.odd ? 'Made for a very different body. Could get weird!' : ''"
+                      @click="useLearned(m)">{{ m.name }}{{ m.odd ? ' (weird!)' : '' }}</button>
+            </div>
+          </template>
 
           <div v-if="busy" class="progress">
             <div class="progress-bar" :style="{ width: (progress*100) + '%' }"></div>
@@ -157,7 +192,7 @@ export const StepPose = {
           </div>
           <JointEditor v-if="mode === 'joints'" :moves="jointMoves"
                        @reset="resetJoints" />
-          <MoveBuilder v-if="mode === 'build'"
+          <MoveBuilder v-if="mode === 'build'" :dragged="dragged"
                        @preview="builderPreview = $event"
                        @saved="builderSaved" />
           <MoveCombiner v-if="mode === 'combine'"
@@ -165,6 +200,9 @@ export const StepPose = {
                         @saved="builderSaved" />
 
           <h3 v-if="state.clips.length">Moves you've made</h3>
+          <p v-if="state.clips.length" class="muted small">Moves you save can be
+             offered to other people's characters, without their names or
+             your drawing.</p>
           <ul class="clip-list">
             <li v-for="clip in state.clips" :key="clip.id"
                 :class="{ active: state.activeClip?.id === clip.id }"
@@ -201,7 +239,8 @@ export const StepPose = {
                         :editJoints="Boolean(state.avatar.rig.joints_movable)"
                         @jointMoves="jointMoves = $event"
                         label="Joints" />
-          <AvatarCanvas v-else-if="building" :rig="state.avatar.rig"
+          <AvatarCanvas v-else-if="building" :key="mode" :posable="mode === 'build'"
+                        @posed="dragged = $event" :rig="state.avatar.rig"
                         :pose="builderPreview.pose" :stretch="builderPreview.stretch || 0"
                         :clip="builderPreview.clip"
                         :label="mode === 'combine' ? (builderPreview.clip ? 'Combined' : 'Pick some moves')
@@ -217,8 +256,9 @@ export const StepPose = {
             once. Try a tail wag with a fin flap at 2× speed.
           </p>
           <p class="muted" v-else-if="building">
-            Move the sliders to pose your avatar, then add the pose. Add a few
-            to make it move.
+            Grab any part of your avatar and pull it, or use the sliders, then
+            add the pose. Add a few to make it move. Drag the background to turn
+            the model.
           </p>
           <p class="muted" v-else-if="!state.activeClip">
             Make a move and it'll play here on a loop.

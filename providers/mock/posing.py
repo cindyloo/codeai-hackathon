@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 
 import pose_library
+from bodies import fill_rest
 from providers.base import Poser, Progress
 from schemas import Clip, ProviderError, Rig
 
@@ -32,10 +33,12 @@ class MockPoser(Poser):
             progress(fraction, message)
             time.sleep(0.3)
 
-        matched = pose_library.match(text)
+        body = rig.body if rig else None
+        matched = pose_library.match(text, body)
         if matched is not None:
             name, keyframes, loop = matched
-            return Clip(name=name, prompt=prompt, keyframes=keyframes, loop=loop)
+            return Clip(name=name, prompt=prompt, loop=loop,
+                        keyframes=fill_rest(keyframes, body))
 
         return Clip(name=prompt[:40].strip().capitalize() or "Made-up move",
                     prompt=prompt, keyframes=pose_library.fallback(text), loop=True)
