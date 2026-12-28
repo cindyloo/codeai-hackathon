@@ -228,7 +228,7 @@ export const StepRender = {
 
           <fieldset>
             <legend>Speed</legend>
-            <div class="render-segmented two">
+            <div class="render-segmented two speeds">
               <button v-for="item in PLAYBACK_SPEEDS"
                       :key="item.value"
                       :class="{ active: state.playbackSpeed === item.value }"

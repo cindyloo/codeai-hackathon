@@ -72,7 +72,7 @@ export const StepPlayground = {
                         :clip="state.activeBehaviour?.clip"
                         :speed="state.playbackSpeed"
                         :label="state.activeBehaviour?.name || 'Standing by'" />
-          <div class="render-segmented four speed-row" role="group" aria-label="Speed">
+          <div class="render-segmented five speed-row" role="group" aria-label="Speed">
             <button v-for="item in PLAYBACK_SPEEDS" :key="item.value"
                     :class="{ active: state.playbackSpeed === item.value }"
                     @click="state.playbackSpeed = item.value">
