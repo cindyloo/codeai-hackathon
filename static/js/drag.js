@@ -40,10 +40,12 @@ const IDENTITY = [0, 0, 0, 1];
 
 /**
  * Let the figure in `viewport` be posed by dragging. `onPose(pose)` gets the
- * whole pose as it changes. A finger has no Shift key: `touchPulls()` says
+ * whole pose as it changes, `onGrab(pose)` the one a pull starts from, and
+ * `onRelease()` is called when it ends. A finger has no Shift key: `touchPulls()` says
  * whether one on the body pulls it. Returns a function that turns it off again.
  */
-export function startPoseDrag(viewport, onPose, touchPulls = () => false) {
+export function startPoseDrag(viewport, onPose, touchPulls = () => false,
+                              { onGrab, onRelease } = {}) {
   const { canvas, camera } = viewport;
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
@@ -139,6 +141,7 @@ export function startPoseDrag(viewport, onPose, touchPulls = () => false) {
     canvas.setPointerCapture?.(event.pointerId);
     canvas.style.cursor = "grabbing";
     event.preventDefault();
+    onGrab?.(structuredClone(pose));
   }
 
   function move(event) {
@@ -214,6 +217,7 @@ export function startPoseDrag(viewport, onPose, touchPulls = () => false) {
     held = null;
     if (viewport.controls) viewport.controls.enabled = true;
     canvas.style.cursor = "";
+    onRelease?.();
   }
 
   // Captured, so a grab is seen before the camera controls start a turn.

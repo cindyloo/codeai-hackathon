@@ -44,6 +44,7 @@ export const StepPose = {
     const mode = ref("");
     const building = computed(() => mode.value === "build" || mode.value === "combine");
     const dragged = ref(null);
+    const grabbed = ref(null);
     const jointMoves = ref({});
     const jointCanvas = ref(null);
     const builder = ref(null);
@@ -135,8 +136,11 @@ export const StepPose = {
     return {
       prompt, busy, progress, message, error, state, saved, fromModel,
       ideas, learned, learning, useLearned, generate, saveAsBehaviour, goTo, building, builderPreview, mode, shown, pulled,
-      dragged, jointMoves, jointCanvas, mirroring, addOtherSide, canMirror,
+      dragged, grabbed, jointMoves, jointCanvas, mirroring, addOtherSide, canMirror,
       builder, resetPose: () => builder.value?.resetSliders(),
+      undoPull: () => builder.value?.undo(),
+      canUndo: computed(() => Boolean(builder.value?.canUndo)),
+      released: () => builder.value?.remember(),
       resetJoints: () => jointCanvas.value?.resetJointMoves(),
       select: (clip) => { mode.value = ""; state.activeClip = clip; },
       open: (which) => {
@@ -205,6 +209,7 @@ export const StepPose = {
           <JointEditor v-if="mode === 'joints'" :moves="jointMoves"
                        @reset="resetJoints" />
           <MoveBuilder v-if="mode === 'build'" ref="builder" :dragged="dragged"
+                       :grabbed="grabbed"
                        @preview="builderPreview = $event"
                        @saved="builderSaved" />
           <MoveCombiner v-if="mode === 'combine'"
@@ -253,12 +258,15 @@ export const StepPose = {
                         label="Joints" />
           <AvatarCanvas v-else :key="mode === 'combine' ? 'combine' : 'main'"
                         :posable="mode !== 'combine'" :touchPulls="mode === 'build'"
-                        @posed="pulled" :rig="state.avatar.rig"
+                        @grabbed="grabbed = $event" @posed="pulled"
+                        @released="released" :rig="state.avatar.rig"
                         :pose="shown.pose" :stretch="shown.stretch || 0" :clip="shown.clip"
                         :label="mode === 'combine' ? (shown.clip ? 'Combined' : 'Pick some moves')
                                : mode === 'build' ? (shown.clip ? 'Your poses' : 'Sliders')
                                : shown.clip ? shown.clip.name : 'Waiting'" />
           <div v-if="mode === 'build'" class="row">
+            <button class="ghost" :disabled="!canUndo" @click="undoPull"
+                    title="Take back the last pull or slider change. Press again to go further back.">Undo</button>
             <button class="ghost" @click="resetPose"
                     title="Untwist everything. Poses you've added are kept.">Reset pose</button>
           </div>

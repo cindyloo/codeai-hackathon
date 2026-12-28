@@ -102,8 +102,9 @@ on a persistent volume.
 
 On Teach, hold Shift and drag any part of the avatar: the joints above it turn
 to follow, live (`static/js/drag.js`). That opens Build a move by hand, where
-the sliders move to match; **Reset pose** under the picture puts the body back
-to its resting pose and keeps the poses already added. A drag without Shift
+the sliders move to match. Under the picture, **Undo** takes back the last pull,
+slider change or reset, one at a time, and **Reset pose** puts the body back to
+its resting pose; both keep the poses already added. A drag without Shift
 always turns the model. A touch screen has no Shift, so there a finger on the
 body pulls it once the builder is open. Bones turn but don't move apart, so a
 part can go only as far as its limb reaches.
