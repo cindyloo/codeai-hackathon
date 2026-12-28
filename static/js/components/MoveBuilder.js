@@ -226,7 +226,11 @@ const copy = (values) => JSON.parse(JSON.stringify(values));
 
 export const MoveBuilder = {
   // The pose the avatar was just dragged into, on the canvas.
-  props: { dragged: { type: Object, default: null } },
+  // grabbed: the one that pull started from.
+  props: {
+    dragged: { type: Object, default: null },
+    grabbed: { type: Object, default: null },
+  },
   emits: ["preview", "saved"],
   setup(props, { emit }) {
     // Opened by pulling the body: carry on from there.
@@ -239,6 +243,26 @@ export const MoveBuilder = {
     const livePose = () => emit("preview", {
       pose: toPose(values), stretch: toStretch(values), clip: null,
     });
+
+    // Undo goes back one pull, slider change or reset at a time. A pull is
+    // hundreds of small changes, so `settled` keeps the values from when the
+    // last one ended, and remember() files them once the next one has.
+    const history = ref([]);
+    let settled = props.dragged && props.grabbed
+      ? fromPose(props.grabbed) : restValues();
+    function remember() {
+      if (JSON.stringify(settled) === JSON.stringify(values)) return;
+      history.value.push(settled);
+      if (history.value.length > 50) history.value.shift();
+      settled = copy(values);
+    }
+    function undo() {
+      remember();   // one that never said it ended
+      if (!history.value.length) return;
+      settled = history.value.pop();
+      Object.assign(values, copy(settled));
+      livePose();
+    }
 
     // Dragging the body moves the sliders, so the two always agree.
     watch(() => props.dragged, (pose) => {
@@ -258,6 +282,7 @@ export const MoveBuilder = {
 
     function loadPose(index) {
       Object.assign(values, copy(poses.value[index]));
+      remember();
       livePose();
     }
 
@@ -267,6 +292,7 @@ export const MoveBuilder = {
 
     function resetSliders() {
       Object.assign(values, restValues());
+      remember();
       livePose();
     }
 
@@ -330,6 +356,7 @@ export const MoveBuilder = {
       parts, shownParts, free, partId, values, poses, name, busy, error,
       canSave: computed(() => poses.value.length > 0 && name.value.trim()),
       livePose, addPose, loadPose, removePose, resetSliders, play, save,
+      remember, undo, canUndo: computed(() => history.value.length > 0),
       makeRest, defaultRest, restSaved,
     };
   },
@@ -352,7 +379,8 @@ export const MoveBuilder = {
           <label :for="part.id + '-' + c.id">{{ c.label }}</label>
           <input :id="part.id + '-' + c.id" type="range"
                  :min="c.min" :max="c.max" step="1"
-                 v-model.number="values[part.id][c.id]" @input="livePose">
+                 v-model.number="values[part.id][c.id]" @input="livePose"
+                 @change="remember">
           <output>{{ Math.round(values[part.id][c.id]) }}{{ c.unit || '°' }}</output>
         </div>
       </fieldset>

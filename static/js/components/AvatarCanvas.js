@@ -20,8 +20,9 @@ export const AvatarCanvas = {
     editJoints: { type: Boolean, default: false }, // drag joints at rest
   },
   // jointMoves: { joint: [x, y, z] } dragged so far, as they change.
-  // posed: the whole pose, as the body is dragged (posable).
-  emits: ["jointMoves", "posed"],
+  // posed: the whole pose, as the body is dragged (posable), between grabbed
+  // (the pose it starts from) and released.
+  emits: ["jointMoves", "posed", "grabbed", "released"],
   setup(props, { emit, expose }) {
     const canvas = ref(null);
     let viewport = null;
@@ -40,7 +41,8 @@ export const AvatarCanvas = {
       if (props.jointHeat) viewport.setJointHeat(props.jointHeat);
       if (props.editJoints) startJointEdit();
       if (props.posable) stopPosing = startPoseDrag(
-        viewport, (pose) => emit("posed", pose), () => props.touchPulls);
+        viewport, (pose) => emit("posed", pose), () => props.touchPulls,
+        { onGrab: (pose) => emit("grabbed", pose), onRelease: () => emit("released") });
     });
 
     function startJointEdit() {
