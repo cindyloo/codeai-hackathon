@@ -43,7 +43,7 @@ BONE_TREE: dict[str, tuple[str | None, tuple[float, float, float]]] = {
     "R_knee":     ("R_hip",       (0.00, -0.35, 0.0)),
     "R_foot":     ("R_knee",      (0.00, -0.35, 0.0)),
 
-    # A fish's tail, straight out behind (-Z; the figure faces +Z). Only a
+    # A fish's or an animal's tail, straight out behind (-Z; the figure faces +Z). Only a
     # rig that has one carries it; the stick figure doesn't draw it.
     "tail":       ("hips",        (0.00, -0.05, -0.20)),
     "tail_tip":   ("tail",        (0.00,  0.00, -0.25)),
@@ -64,7 +64,7 @@ LEG_BONES: frozenset[str] = frozenset({
     "L_hip", "L_knee", "L_foot",
     "R_hip", "R_knee", "R_foot",
 })
-#: Only a fish has these: seg_server adds a tail to fish, behind the body.
+#: seg_server adds a tail to fish, birds and four-legged animals.
 TAIL_BONES: frozenset[str] = frozenset({"tail", "tail_tip"})
 OPTIONAL_BONES: frozenset[str] = ARM_BONES | LEG_BONES | TAIL_BONES
 

@@ -1,5 +1,6 @@
 import { computed } from "vue";
 import { canEnter, goTo, state, STEPS } from "./store.js";
+import { ModelDownload } from "./components/ModelDownload.js";
 import { StepSketch } from "./components/StepSketch.js";
 import { StepPose } from "./components/StepPose.js";
 import { StepTrain } from "./components/StepTrain.js";
@@ -19,13 +20,19 @@ const COMPONENTS = {
 const COPIES = [["drawing", "Drawing"], ["picture", "Picture"], ["model", "3D model"]];
 
 export const App = {
-  components: { StepSketch, StepPose, StepTrain, StepPlayground, StepRender },
+  components: { ModelDownload, StepSketch, StepPose, StepTrain, StepPlayground, StepRender },
   setup() {
+    // Only a GLB rig has a model to download; a stick figure would just 409.
+    const modelId = computed(() =>
+      state.avatar?.rig?.format === "glb" ? state.avatar.id : null);
     return {
       state, STEPS, goTo, canEnter,
       copies: computed(() => COPIES
         .map(([kind, label]) => ({ kind, label, url: state.creation?.copies[kind] }))
-        .filter((copy) => copy.url)),
+        // The avatar's own download has the moves in it; the saved copy
+        // is the model as it was built.
+        .filter((copy) => copy.url && !(copy.kind === "model" && modelId.value))),
+      modelId,
       current: computed(() => COMPONENTS[state.step]),
       // Which parts are real and which are stand-ins. Visible at all times so
       // nobody demos a mock thinking it's the real thing.
@@ -61,10 +68,11 @@ export const App = {
         </div>
       </header>
 
-      <div class="saved-copies" v-if="copies.length">
+      <div class="saved-copies" v-if="copies.length || modelId">
         <span class="muted">Save a copy:</span>
         <a v-for="copy in copies" :key="copy.kind" class="button ghost"
            :href="copy.url" download>{{ copy.label }}</a>
+        <ModelDownload v-if="modelId" :avatar-id="modelId" label="3D model" />
       </div>
 
       <main>

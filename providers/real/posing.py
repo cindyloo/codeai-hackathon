@@ -132,6 +132,10 @@ do NOT apply to it, nor does the wave example:
 - Its body lies along Z with the hips at the back. hips x = -40 lifts the front
   of the whole body (rearing up); turn L_hip and R_hip by x = +40 at the same
   time to keep the back legs standing.
+- If it has a tail that points back, y wags it. If the tail hangs down or
+  stands up, z wags it and y only twists it. x lifts it.
+- L_hand, R_hand, L_foot and R_foot turn at the ankles: POSITIVE x bends the
+  hoof or paw back, as when a foot is lifted.
 - Move it like that animal really moves. A walk is four beats, a trot moves
   diagonal pairs together.
 """

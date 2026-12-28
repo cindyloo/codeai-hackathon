@@ -372,6 +372,84 @@ def test_downloading_a_missing_avatar_is_a_404(client):
     assert client.get("/api/avatars/av_nope/export.glb").status_code == 404
 
 
+def finished_job(client, response):
+    import time
+    assert response.status_code == 202, response.get_json()
+    job = response.get_json()
+    for _ in range(200):
+        if job["status"] in ("done", "error"):
+            break
+        time.sleep(0.02)
+        job = client.get(f"/api/jobs/{job['id']}").get_json()
+    return job
+
+
+def test_a_usdz_is_made_from_the_glb_with_every_move(client, monkeypatch):
+    avatar = post_glb(client, two_move_fixture()).get_json()
+    up = {"R_shoulder": list(quat_from_euler(0, 0, 80))}
+    save_behaviour(client, avatar["id"], "Rear \U0001f40e", [{"t": 0, "pose": up}])
+    sent = []
+
+    def to_usdz(glb, _progress):
+        sent.append([a["name"] for a in gltf.read_glb(glb)[0]["animations"]])
+        return b"PK\x03\x04 a usdz"
+    monkeypatch.setattr(providers.get_rigger(), "to_usdz", to_usdz)
+
+    job = finished_job(client, client.post(f"/api/avatars/{avatar['id']}/export.usdz"))
+    assert job["status"] == "done", job
+    assert sent == [["Rear \U0001f40e", "wave", "kick"]]
+    file = client.get(job["result"]["url"])
+    assert file.data == b"PK\x03\x04 a usdz"
+    assert file.mimetype == "model/vnd.usdz+zip"
+    assert f"my-avatar-{avatar['id']}.usdz" in file.headers["Content-Disposition"]
+
+    # The same model again isn't converted again; with a new move it is.
+    finished_job(client, client.post(f"/api/avatars/{avatar['id']}/export.usdz"))
+    assert len(sent) == 1
+    save_behaviour(client, avatar["id"], "Bow", [{"t": 0, "pose": up}])
+    finished_job(client, client.post(f"/api/avatars/{avatar['id']}/export.usdz"))
+    assert len(sent) == 2 and "Bow" in sent[1]
+
+
+def test_the_move_on_screen_is_downloaded_before_it_is_saved(client):
+    avatar = post_glb(client, two_move_fixture()).get_json()
+    up = {"R_shoulder": list(quat_from_euler(0, 0, 80))}
+    clip = client.post("/api/clips", json={
+        "name": "Swish", "fps": 24, "loop": True,
+        "keyframes": [{"t": 0, "pose": up}]}).get_json()
+
+    def names():
+        data = client.get(f"/api/avatars/{avatar['id']}/export.glb?clip={clip['id']}").data
+        return [a["name"] for a in gltf.read_glb(data)[0]["animations"]]
+    assert names() == ["Swish", "wave", "kick"]
+    # Saved, it is there once, not twice.
+    client.post("/api/behaviours", json={
+        "avatar_id": avatar["id"], "name": "Swish", "clip_id": clip["id"]})
+    assert names() == ["Swish", "wave", "kick"]
+
+
+def test_without_the_avatar_builder_a_usdz_says_to_pick_glb(client):
+    avatar = post_glb(client, two_move_fixture()).get_json()
+    job = finished_job(client, client.post(f"/api/avatars/{avatar['id']}/export.usdz"))
+    assert job["status"] == "error"
+    assert "Pick GLB" in job["error"]
+
+
+def test_a_usdz_that_cannot_be_made_or_found(client):
+    assert client.post("/api/avatars/av_nope/export.usdz").status_code == 404
+    assert client.post("/api/training/runs/nope/export.usdz").status_code == 404
+    assert client.get("/api/exports/nope.usdz").status_code == 404
+    stick = app_module._add_avatar(Rig(format="procedural", skeleton=list(BONES)))
+    assert client.post(f"/api/avatars/{stick.id}/export.usdz").status_code == 409
+
+
+def test_a_move_name_with_an_emoji_can_still_be_a_file_name(client):
+    response = app_module._model_file(b"x", "glb", "R\u00e9ar up! \U0001f40e-run_1")
+    response.headers["Content-Disposition"].encode("latin-1")
+    assert response.headers["Content-Disposition"] == (
+        'attachment; filename="r-ar-up-run_1.glb"')
+
+
 def test_sideload_works_when_the_server_terminates_the_input_stream(client):
     # gunicorn (production) sets wsgi.input_terminated, which makes Werkzeug
     # treat max_content_length as a hard cap on the stream; a cap equal to the

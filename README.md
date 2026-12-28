@@ -91,7 +91,10 @@ Each step of making a character saves its file to
 `DATA_DIR/creations/<date>-<time>-<id>/`: `1-drawing.png`, `2-picture.png` (the
 fal.ai image), `3-model.glb` (only if a 3D model was built) and `4-posed.png`.
 Each render starts a new folder and nothing is overwritten or cleaned up. **Save
-a copy** at the top of the page downloads the drawing, picture and model. On a
+a copy** at the top of the page downloads the drawing, the picture and the 3D
+model. The model comes with every move on the Play list, as a GLB (each move
+separate) or a USDZ (the moves one after another, since USD has one timeline;
+the avatar builder makes it, so it needs `PROVIDER_RIGGING=real`). On a
 host with a temporary disk the folders are lost on restart unless `DATA_DIR` is
 on a persistent volume.
 

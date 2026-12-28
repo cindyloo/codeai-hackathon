@@ -300,3 +300,19 @@ def test_an_avatar_comes_with_ideas_and_can_be_asked_for_more(client):
         time.sleep(.01)
         job = client.get(f"/api/jobs/{job['id']}").get_json()
     assert job["result"]["ideas"] == avatar.to_json()["ideas"]
+
+
+def test_a_wag_swings_a_tail_sideways_whichever_way_it_points():
+    from rewards import quat_rotate
+    for tip in ((0, 1, -1.2), (0, .5, -.8), (0, 1.5, -.8), (0, .6, -1.1)):
+        body = horse()
+        at = {**body.positions, "tail_tip": tip}
+        body = read_body(body.bones, ["joint_front_hip_left"], at)
+        way = body.direction("tail")
+        _name, frames, _loop = pose_library.match("swishes its tail", body)
+        moved = quat_rotate(tuple(frames[0].pose["tail"]), way)
+        # 30 degrees, all of it to the side.
+        assert abs(moved[0]) == pytest.approx(0.5, abs=.01), tip
+        assert moved[1] == pytest.approx(way[1] * .866, abs=.01), tip
+    assert fish().tail_tilt == 0
+    assert horse(turn=90).tail_tilt == pytest.approx(horse().tail_tilt)

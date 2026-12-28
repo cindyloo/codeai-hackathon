@@ -749,3 +749,52 @@ def test_a_cached_rig_with_wrists_and_ankles_is_used_as_it_is():
     ])
     rigger.rig(b"png", "image/png", lambda *_: None)
     assert opener.responses == []
+
+
+SEG_HORSE = [
+    "joint_root", "joint_pelvis", "joint_spine", "joint_chest", "joint_neck", "joint_head",
+    *(f"joint_{end}_{part}_{side}" for end in ("front", "rear")
+      for part in ("hip", "knee", "foot") for side in ("left", "right"))]
+HORSE_ENDS = ["joint_tail_base", "joint_tail_tip", *(
+    f"joint_{end}_ankle_{side}" for end in ("front", "rear") for side in ("left", "right"))]
+
+
+def test_a_horses_ankles_are_its_hand_and_foot_bones():
+    glb = rewrite_glb_joint_names(_skin_glb(SEG_HORSE + HORSE_ENDS))
+    names = remote_joint_names(glb)
+    assert names["L_hand"] == "joint_front_ankle_left"
+    assert names["R_foot"] == "joint_rear_ankle_right"
+    assert names["tail"] == "joint_tail_base"
+    assert names["joint_front_foot_left"] == "joint_front_foot_left"
+    # Without them its feet still are, as before.
+    names = remote_joint_names(rewrite_glb_joint_names(_skin_glb(SEG_HORSE)))
+    assert names["L_hand"] == "joint_front_foot_left"
+
+
+def test_a_cached_horse_is_rerigged_with_a_tail_and_ankles():
+    rigger, opener = rigger_with([
+        ("/classify", {"category": "animal", "rig_type": "quadruped", "classify_id": "h-1"}),
+        ("/results/h-1/h-1_rigged.glb", _skin_glb(SEG_HORSE)),
+        ("/infer_joints?classify_id=h-1&cached_only=true",
+         {"joint_hints": [{"name": n} for n in SEG_HORSE + HORSE_ENDS]}),
+        ("/rig?classify_id=h-1", {
+            "status": "completed",
+            "rigged_url": "http://worker.internal/files/rigged.glb"}),
+        ("/files/rigged.glb", _skin_glb(SEG_HORSE + HORSE_ENDS)),
+    ])
+    rig = rigger.rig(b"png", "image/png", lambda *_: None)
+    assert {"tail", "tail_tip"} <= set(_skin_names(rig.glb_bytes))
+    assert opener.responses == []
+
+
+def test_a_model_is_sent_to_the_builder_for_its_usdz():
+    rigger, opener = rigger_with([("/convert_to_usdz", b"PK\x03\x04 usdz")])
+    assert rigger.to_usdz(b"glTF model", lambda *_: None) == b"PK\x03\x04 usdz"
+    assert opener.requests[0].data == b"glTF model"
+    assert opener.requests[0].get_method() == "POST"
+
+
+def test_an_answer_that_is_not_a_usdz_is_an_error():
+    rigger, _ = rigger_with([("/convert_to_usdz", {"status": "ok"})])
+    with pytest.raises(ProviderError):
+        rigger.to_usdz(b"glTF model", lambda *_: None)

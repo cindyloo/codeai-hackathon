@@ -78,9 +78,20 @@ body {
 .steps { display: flex; gap: .5rem; flex-wrap: wrap; }
 
 .saved-copies {
-  display: flex; flex-wrap: wrap; gap: .5rem; align-items: center;
+  display: flex; flex-wrap: wrap; gap: .5rem; align-items: baseline;
   justify-content: flex-end; padding: .5rem 1rem 0;
 }
+.model-download {
+  display: inline-flex; flex-wrap: wrap; gap: .5rem; align-items: center;
+}
+.saved-copies .model-download { justify-content: flex-end; }
+.model-download small { flex-basis: 100%; }
+.model-download select {
+  font: inherit; font-weight: 700; color: var(--ink); background: #fff;
+  border: var(--edge); border-radius: 999px; padding: .55rem .8rem;
+}
+.saved-copies .model-download small { text-align: right; }
+.saved-copies .model-download .format-hint { display: none; }  /* no room */
 .tpose-status { margin-left: auto; display: flex; align-items: center; }
 .step-tab {
   display: grid; grid-template-columns: auto auto; gap: 0 .55rem;

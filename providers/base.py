@@ -69,6 +69,19 @@ class Rigger(ABC):
             "avatar builder can.",
             detail=f"{type(self).__name__} cannot move joints")
 
+    def to_usdz(self, glb_bytes: bytes, progress: Progress) -> bytes:
+        """The same model as a USDZ, with every animation in it.
+
+        USD has one timeline and no named clips, so the animations play one
+        after another, in the GLB's order.
+
+        Optional: a rigger that can't keeps this default.
+        """
+        raise ProviderError(
+            "Only the avatar builder can make a USDZ, and it isn't connected. "
+            "Pick GLB instead!",
+            detail=f"{type(self).__name__} cannot make a USDZ")
+
 
 class Poser(ABC):
     """Phase 2: words become a pose or a short animation."""

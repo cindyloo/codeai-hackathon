@@ -8,10 +8,11 @@ import { api } from "../api.js";
 import { characteristicFrame, sequenceKeyframes } from "../pose.js";
 import { avatarRest, isModelClip, refreshBehaviours, state } from "../store.js";
 import { AvatarCanvas } from "./AvatarCanvas.js";
+import { ModelDownload } from "./ModelDownload.js";
 import { RewardChart } from "./RewardChart.js";
 
 export const StepTrain = {
-  components: { AvatarCanvas, RewardChart },
+  components: { AvatarCanvas, ModelDownload, RewardChart },
   setup() {
     const weights = ref({ ...state.schema.reward_weights });
     const episodesTotal = ref(300);
@@ -110,9 +111,9 @@ export const StepTrain = {
       Math.round((shown.value?.match ?? 0) * 100));
 
     // Only a GLB rig has a model to export; a stick figure would just 409.
-    const glbUrl = computed(() =>
+    const modelRun = computed(() =>
       selected.value && state.avatar.rig.format === "glb"
-        ? api.exportGlbUrl(selected.value.runId) : null);
+        ? selected.value.runId : null);
 
     // With every slider at zero there is nothing to earn, so the learner gets
     // no signal at all. Worth saying out loud — otherwise it just looks broken.
@@ -289,7 +290,7 @@ export const StepTrain = {
       sequenceName, sequenceSaved, previewing, previewClip,
       catchPose, moveCaught, removeCaught, saveSequence,
       trainable, state, weights, episodesTotal, speed, history, latest, status, error, run,
-      targetPose, targetStretch, targetLabel, learnedPlayback, learnerPose, learnerStretch, jointHeat, matchPercent, noReward, saved, glbUrl,
+      targetPose, targetStretch, targetLabel, learnedPlayback, learnerPose, learnerStretch, jointHeat, matchPercent, noReward, saved, modelRun,
       start, stop, togglePause, changeSpeed, saveLearned,
       attempts, selected, bestAttempt, shown, gain, selectAttempt, removeAttempt,
       labels: state.schema.reward_labels,
@@ -426,10 +427,8 @@ export const StepTrain = {
                       @click="saveLearned" :disabled="saved">
                 {{ saved ? 'Saved!' : 'Save round ' + selected.round }}
               </button>
-              <a class="button ghost" v-if="!running && glbUrl"
-                 :href="glbUrl" download>
-                Download animated GLB
-              </a>
+              <ModelDownload v-if="!running && modelRun" :run-id="modelRun"
+                             label="Download 3D model" />
             </div>
             <p v-if="error" class="error">{{ error }}</p>
 
