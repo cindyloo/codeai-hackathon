@@ -17,6 +17,7 @@ export const PLAYBACK_SPEEDS = [
   { value: 1, label: "Normal" },
   { value: 1.5, label: "Fast" },
   { value: 2, label: "Super fast" },
+  { value: 4, label: "Turbo" },
 ];
 
 export const state = reactive({

@@ -382,6 +382,9 @@ input[type="range"] { width: 100%; accent-color: var(--brand); }
 }
 .render-segmented.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .render-segmented.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.render-segmented.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* An odd one out fills its row. */
+.render-segmented.speeds button:last-child:nth-child(odd) { grid-column: 1 / -1; border-radius: 0 0 8px 8px; }
 .tool-toggle { display: inline-flex; gap: .35rem; }
 .tool-toggle button {
   width: 2.2rem; height: 2.2rem; padding: 0; border-radius: 10px;
@@ -429,6 +432,8 @@ input[type="range"] { width: 100%; accent-color: var(--brand); }
 }
 .render-bar > div { display: grid; }
 .render-bar > .row { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0; }
+.render-bar strong { white-space: nowrap; }
+.render-bar .model-download { max-width: 21rem; }
 .render-bar span { color: var(--muted); font-size: .8rem; font-weight: 600; }
 .render-result {
   width: min(820px, calc(100% - 2rem)); border: var(--edge);
