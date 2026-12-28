@@ -15,7 +15,8 @@ export const AvatarCanvas = {
     jointHeat: { type: Object, default: null },// bone -> 0..1 error, tints limbs
     label: { type: String, default: "" },
     speed: { type: Number, default: 1 },       // clip playback rate
-    posable: { type: Boolean, default: false }, // drag the body to pose it
+    posable: { type: Boolean, default: false }, // Shift + drag to pose it
+    touchPulls: { type: Boolean, default: false }, // posable: so does a finger
     editJoints: { type: Boolean, default: false }, // drag joints at rest
   },
   // jointMoves: { joint: [x, y, z] } dragged so far, as they change.
@@ -38,7 +39,8 @@ export const AvatarCanvas = {
       if (props.ghostPose) viewport.setGhostPose(props.ghostPose);
       if (props.jointHeat) viewport.setJointHeat(props.jointHeat);
       if (props.editJoints) startJointEdit();
-      if (props.posable) stopPosing = startPoseDrag(viewport, (pose) => emit("posed", pose));
+      if (props.posable) stopPosing = startPoseDrag(
+        viewport, (pose) => emit("posed", pose), () => props.touchPulls);
     });
 
     function startJointEdit() {

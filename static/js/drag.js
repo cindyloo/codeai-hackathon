@@ -1,5 +1,6 @@
-// Pose the avatar by pulling on it: grab any part of the body and drag, and
-// the joints above it turn, live, so that spot follows the pointer.
+// Pose the avatar by pulling on it: hold Shift, grab any part of the body and
+// drag, and the joints above it turn, live, so that spot follows the pointer.
+// Without Shift a drag turns the whole model, wherever it starts.
 //
 // This is inverse kinematics by cyclic coordinate descent: for each joint of
 // the grabbed limb in turn, from the grabbed end up, swing it so the grabbed
@@ -39,9 +40,10 @@ const IDENTITY = [0, 0, 0, 1];
 
 /**
  * Let the figure in `viewport` be posed by dragging. `onPose(pose)` gets the
- * whole pose as it changes. Returns a function that turns it off again.
+ * whole pose as it changes. A finger has no Shift key: `touchPulls()` says
+ * whether one on the body pulls it. Returns a function that turns it off again.
  */
-export function startPoseDrag(viewport, onPose) {
+export function startPoseDrag(viewport, onPose, touchPulls = () => false) {
   const { canvas, camera } = viewport;
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
@@ -51,6 +53,9 @@ export function startPoseDrag(viewport, onPose) {
   const joint = new THREE.Vector3();
   const swing = new THREE.Quaternion();
   let held = null;   // { bone, local, joints, pose, pointerId }
+
+  const pulls = (event) => event.shiftKey
+    || (event.pointerType === "touch" && touchPulls());
 
   function aim(event) {
     const rect = canvas.getBoundingClientRect();
@@ -108,7 +113,7 @@ export function startPoseDrag(viewport, onPose) {
   }
 
   function down(event) {
-    if (held || event.button > 0) return;
+    if (held || event.button > 0 || !pulls(event)) return;
     aim(event);
     const found = pick();
     if (!found) return;   // the background: turn the model
@@ -139,8 +144,8 @@ export function startPoseDrag(viewport, onPose) {
   function move(event) {
     if (!held) {
       if (event.buttons) return;
-      aim(event);
-      canvas.style.cursor = pick() ? "grab" : "";
+      if (event.shiftKey) aim(event);
+      canvas.style.cursor = event.shiftKey && pick() ? "grab" : "";
       return;
     }
     if (event.pointerId !== held.pointerId) return;
