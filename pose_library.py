@@ -46,7 +46,7 @@ LEGS. Both legs rest along -Y.
 
 SPINE. +X leans forward, z tilts side to side.
 
-TAIL (fish only). The tail points straight back, along -Z.
+TAIL (if it has one). A fish's tail points straight back, along -Z.
   wag:          tail y = +/-25 swings it side to side; tail_tip y bends the end
   lift:         tail x = +20 raises it
 
@@ -497,7 +497,7 @@ def match(prompt_lower: str, body=None) -> tuple[str, list[Keyframe], bool] | No
                 # None at all is a pure squash or stretch: anything can.
                 if needed and not needed & set(body.bones):
                     continue
-            return name, keyframes, loop
+            return name, body.aim_tail(keyframes) if body else keyframes, loop
     return None
 
 

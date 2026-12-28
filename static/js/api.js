@@ -153,8 +153,18 @@ export const api = {
   // A plain link, not a fetch: the server names the file and the browser
   // saves it.
   exportGlbUrl: (runId) => `/api/training/runs/${runId}/export.glb`,
-  // The avatar with every move on its Play list baked in.
-  exportAvatarGlbUrl: (avatarId) => `/api/avatars/${avatarId}/export.glb`,
+  // The avatar with every move on its Play list baked in, and the clip on
+  // screen (clipId) even if it isn't saved.
+  exportAvatarGlbUrl: (avatarId, clipId) =>
+    `/api/avatars/${avatarId}/export.glb${clipId ? `?clip=${clipId}` : ""}`,
+  // The same two as a USDZ, which takes a moment to make. Resolves to its link.
+  async makeUsdz({ runId, avatarId, clipId }, onProgress) {
+    const job = await request(
+      runId ? `/api/training/runs/${runId}/export.usdz`
+        : `/api/avatars/${avatarId}/export.usdz${clipId ? `?clip=${clipId}` : ""}`,
+      { method: "POST" });
+    return (await waitForJob(job, onProgress)).url;
+  },
 
   runControl: (runId, action, body = {}) =>
     request(`/api/training/runs/${runId}/${action}`, json(body)),

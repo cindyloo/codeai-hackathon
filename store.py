@@ -74,6 +74,8 @@ class Avatar:
             "four_legged": self.body.kind == "four_legged",
             # Degrees about Y from facing front, for one drawn side-on.
             "facing": self.body.facing,
+            # Degrees about X from straight back to where its tail points.
+            "tail_tilt": self.body.tail_tilt,
             # Things to ask it to do that suit its body.
             "ideas": pose_library.ideas(self.body),
             "joints_moved": self.joints_undo is not None,

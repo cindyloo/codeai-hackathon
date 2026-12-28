@@ -155,22 +155,28 @@ _REMOTE_JOINT_ALIASES: dict[str, str] = {
     "joint_wrist_right": "R_hand",
     "joint_ankle_left": "L_foot",
     "joint_ankle_right": "R_foot",
+    "joint_front_ankle_left": "L_hand",
+    "joint_front_ankle_right": "R_hand",
+    "joint_rear_ankle_left": "L_foot",
+    "joint_rear_ankle_right": "R_foot",
 
-    # seg_server adds a tail to fish and birds from the mesh (add_tail).
+    # seg_server adds a tail to fish, birds and four-legged animals from the
+    # mesh (add_tail).
     "joint_tail_base": "tail",
     "joint_tail": "tail",
     "joint_tail_tip": "tail_tip",
 }
 
 
-#: Contract bone -> the seg_server joint that, when present, takes it over
+#: Contract bone -> the seg_server joints that, when present, take it over
 #: from the joint the alias table would otherwise give it: a wrist from the
-#: fingertip "hand", an ankle from the mid-sole "foot".
-_ENDS_BEHIND: dict[str, str] = {
-    "L_hand": "joint_wrist_left",
-    "R_hand": "joint_wrist_right",
-    "L_foot": "joint_ankle_left",
-    "R_foot": "joint_ankle_right",
+#: fingertip "hand", an ankle from the mid-sole "foot". A four-legged
+#: animal's front ankles are its hand bones.
+_ENDS_BEHIND: dict[str, frozenset[str]] = {
+    "L_hand": frozenset({"joint_wrist_left", "joint_front_ankle_left"}),
+    "R_hand": frozenset({"joint_wrist_right", "joint_front_ankle_right"}),
+    "L_foot": frozenset({"joint_ankle_left", "joint_rear_ankle_left"}),
+    "R_foot": frozenset({"joint_ankle_right", "joint_rear_ankle_right"}),
 }
 
 
@@ -181,8 +187,8 @@ _NEW_JOINT_WORDS = frozenset({"tail", "wrist", "ankle"})
 
 def _may_lack_new_joints(names: set[str]) -> bool:
     """Whether a rig with these (normalised) joint names might be missing a
-    tail, wrist or ankle seg_server would now add: no tail (it may be a fish
-    or bird), or an arm (leg) without its wrist (ankle)."""
+    tail, wrist or ankle seg_server would now add: no tail (it may be a fish,
+    a bird or a horse), or an arm (leg) without its wrist (ankle)."""
     if not any("tail" in n for n in names):
         return True
     for chain in ("elbow_left", "elbow_right"):
@@ -190,8 +196,10 @@ def _may_lack_new_joints(names: set[str]) -> bool:
         if f"joint_{chain}" in names and f"joint_wrist_{side}" not in names:
             return True
     for side in ("left", "right"):
-        if f"joint_knee_{side}" in names and f"joint_ankle_{side}" not in names:
-            return True
+        for leg in ("", "front_", "rear_"):
+            if (f"joint_{leg}knee_{side}" in names
+                    and f"joint_{leg}ankle_{side}" not in names):
+                return True
     return False
 
 
@@ -354,8 +362,8 @@ def rewrite_glb_joint_names(glb_bytes: bytes, *, verify: bool = True,
             replacement = _REMOTE_JOINT_ALIASES.get(normalised)
             # A wrist (ankle) is the hand (foot) bone; the fingertip (sole)
             # joint past it stays as seg_server named it.
-            behind = _ENDS_BEHIND.get(replacement or "")
-            if behind and behind != normalised and behind in present:
+            behind = _ENDS_BEHIND.get(replacement or "", frozenset())
+            if behind & present and normalised not in behind:
                 replacement = None
             if replacement:
                 _keep_remote_name(node, name)
@@ -577,7 +585,7 @@ class RealRigger(Rigger):
         ankles, re-rigged with them.
 
         Asks for the stored joints with cached_only, which never runs the
-        vision model: seg_server adds a fish's or bird's tail, and a wrist
+        vision model: seg_server adds an animal's tail, and a wrist
         and ankle to each arm and leg, to the stored joints on that call and
         marks the rig stale. If the joints now have one the cached rig
         lacks, /rig rebuilds it in Blender. A rig that can't be missing any
@@ -705,6 +713,20 @@ class RealRigger(Rigger):
         rig = self._make_rig(downloaded, encoded_id)
         progress(0.99, "Your avatar's joints are moved!")
         return rig
+
+    def to_usdz(self, glb_bytes: bytes, progress: Progress) -> bytes:
+        """seg_server converts it in Blender (POST /convert_to_usdz)."""
+        deadline = self._start()
+        progress(0.2, "Packing your model and its moves...")
+        usdz = self._request_bytes(
+            "POST", "/convert_to_usdz", deadline, _MAX_GLB_BYTES, body=glb_bytes,
+            headers={"Accept": "model/vnd.usdz+zip",
+                     "Content-Type": "model/gltf-binary"})
+        if usdz[:4] != b"PK\x03\x04":   # a USDZ is a zip
+            raise ProviderError(
+                "The avatar builder sent back something that isn't a USDZ. Try again?",
+                detail=f"POST /convert_to_usdz returned {usdz[:80]!r}")
+        return usdz
 
     def _classification_label(self, response: dict[str, Any]) -> str:
         humanoid = self._find_value(response, "is_humanoid", "humanoid")

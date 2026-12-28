@@ -42,6 +42,9 @@ class Body:
     positions: dict[str, tuple[float, float, float]] = field(default_factory=dict)
     #: degrees about Y from facing +Z
     facing: float = 0.0
+    #: degrees about X from straight back to the way a four-legged animal's tail
+    #: points: -90 hangs straight down, 90 stands straight up
+    tail_tilt: float = 0.0
     #: What the drawing was seen as ("horse"), if known.
     subject: str = ""
     #: How it stands when nothing moves it (Avatar.rest_pose).
@@ -102,6 +105,19 @@ class Body:
                                  for b, r in k.pose.items()}) for k in keyframes]
 
 
+    def aim_tail(self, keyframes: list[Keyframe]) -> list[Keyframe]:
+        """Tail turns made for one pointing straight back, for the way this
+        one points: a wag is side to side even if it hangs down, where a turn
+        about Y would only twist it."""
+        if not self.tail_tilt:
+            return list(keyframes)
+        q = quat_from_euler(self.tail_tilt, 0, 0)
+        undo = (-q[0], -q[1], -q[2], q[3])
+        return [replace(k, pose={
+            b: list(quat_mul(quat_mul(q, r), undo)) if b in TAIL_BONES else r
+            for b, r in k.pose.items()}) for k in keyframes]
+
+
 def fill_rest(keyframes: list[Keyframe], body: Body | None) -> list[Keyframe]:
     """Bones a move leaves out stand at the avatar's resting pose.
 
@@ -148,7 +164,12 @@ def read_body(bones: list[str], joint_names, positions: dict | None = None,
             facing = math.copysign(90.0, dx)
             q = quat_from_euler(0, -facing, 0)
             positions = {b: quat_rotate(q, p) for b, p in positions.items()}
+    tail_tilt = 0.0
+    if kind == "four_legged" and TAIL_BONES <= set(positions):
+        _, dy, dz = (b - a for a, b in zip(positions["tail"], positions["tail_tip"]))
+        if math.hypot(dy, dz) > 1e-6:
+            tail_tilt = math.degrees(math.atan2(dy, -dz))
     # It comes from a vision model reading a drawing: one short line of it.
     subject = re.sub(r"[^\w ,'()-]", " ", subject or "")
     return Body(kind=kind, bones=list(bones), positions=positions, facing=facing,
-                subject=" ".join(subject.split())[:60])
+                tail_tilt=tail_tilt, subject=" ".join(subject.split())[:60])

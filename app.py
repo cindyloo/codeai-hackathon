@@ -11,8 +11,11 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 import tempfile
+import threading
+from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
 
@@ -57,7 +60,7 @@ from schemas import (
     validate_pose,
     validate_rig,
 )
-from store import store
+from store import Behaviour, store
 from training import TrainingRun
 
 app = Flask(__name__, static_folder=None)
@@ -787,11 +790,18 @@ def export_run_glb(run_id: str):
             log(f"[export] {run_id}: {exc.detail}")
         return fail(exc.user_message, exc.status)
 
-    name = f"{clip.name.replace(' ', '-').lower()}-{run_id}.glb"
-    return Response(data, mimetype="model/gltf-binary", headers={
-        "Content-Disposition": f'attachment; filename="{name}"',
-        "Cache-Control": "no-cache",
-    })
+    return _model_file(data, "glb", f"{clip.name}-{run_id}")
+
+
+def _moves_to_export(avatar) -> list:
+    """Every move on the Play list, after the one on screen (?clip=<id>) when
+    it isn't saved yet: a download has the move someone is looking at."""
+    moves = store.list_behaviours(avatar.id)
+    clip = store.get_clip(request.args.get("clip", ""))
+    if clip and all(b.clip.id != clip.id for b in moves):
+        moves = [Behaviour(id="", name=clip.name, clip=clip,
+                           avatar_id=avatar.id), *moves]
+    return moves
 
 
 @app.get("/api/avatars/<avatar_id>/export.glb")
@@ -801,16 +811,82 @@ def export_avatar_glb(avatar_id: str):
     if not avatar:
         return fail("That avatar doesn't exist.", 404)
     try:
-        data, _ = export.build_avatar_glb(avatar,
-                                          store.list_behaviours(avatar.id))
+        data, _ = export.build_avatar_glb(avatar, _moves_to_export(avatar))
     except export.ExportError as exc:
         if exc.detail:
             log(f"[export] avatar {avatar_id}: {exc.detail}")
         return fail(exc.user_message, exc.status)
-    return Response(data, mimetype="model/gltf-binary", headers={
-        "Content-Disposition": f'attachment; filename="my-avatar-{avatar_id}.glb"',
-        "Cache-Control": "no-cache",
-    })
+    return _model_file(data, "glb", f"my-avatar-{avatar_id}")
+
+
+# USDZ files made lately, (bytes, name) by the hash of the GLB each was made
+# from: the browser fetches one once its job is done, and asking for the same
+# model again doesn't convert it again.
+_usdz_files: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+_usdz_lock = threading.Lock()
+_USDZ_KEPT = 8
+
+
+def _model_file(data: bytes, kind: str, name: str) -> Response:
+    """A model as a download. Move names can hold anything; headers can't."""
+    safe = re.sub(r"[^a-z0-9_]+", "-", name.lower()).strip("-")
+    return Response(
+        data,
+        mimetype="model/gltf-binary" if kind == "glb" else "model/vnd.usdz+zip",
+        headers={"Content-Disposition": f'attachment; filename="{safe}.{kind}"',
+                 "Cache-Control": "no-cache"})
+
+
+def _usdz_job(glb: bytes, name: str):
+    """Convert an exported GLB, moves and all. The job's result is {url}."""
+    key = hashlib.sha256(glb).hexdigest()[:32]
+    rigger = providers.get_rigger()
+
+    def work(progress):
+        with _usdz_lock:
+            made = _usdz_files.get(key)
+        usdz = made[0] if made else rigger.to_usdz(glb, progress)
+        with _usdz_lock:
+            _usdz_files[key] = (usdz, name)
+            _usdz_files.move_to_end(key)
+            while len(_usdz_files) > _USDZ_KEPT:
+                _usdz_files.popitem(last=False)
+        return {"url": f"/api/exports/{key}.usdz"}
+
+    return jsonify(runner.submit(work, message="Making your USDZ...").to_json()), 202
+
+
+@app.post("/api/avatars/<avatar_id>/export.usdz")
+def export_avatar_usdz(avatar_id: str):
+    """The avatar with every move on its Play list, as a USDZ."""
+    avatar = store.get_avatar(avatar_id)
+    if not avatar:
+        return fail("That avatar doesn't exist.", 404)
+    try:
+        data, _ = export.build_avatar_glb(avatar, _moves_to_export(avatar))
+    except export.ExportError as exc:
+        return fail(exc.user_message, exc.status)
+    return _usdz_job(data, f"my-avatar-{avatar_id}")
+
+
+@app.post("/api/training/runs/<run_id>/export.usdz")
+def export_run_usdz(run_id: str):
+    """The learned move, then the model's own, as a USDZ."""
+    try:
+        run, avatar, clip = _export_inputs(run_id)
+        data, _ = export.build_glb(run, avatar, clip)
+    except export.ExportError as exc:
+        return fail(exc.user_message, exc.status)
+    return _usdz_job(data, f"{clip.name}-{run_id}")
+
+
+@app.get("/api/exports/<key>.usdz")
+def exported_usdz(key: str):
+    with _usdz_lock:
+        made = _usdz_files.get(key)
+    if not made:
+        return fail("That file isn't here any more. Make it again?", 404)
+    return _model_file(made[0], "usdz", made[1])
 
 
 @app.get("/api/training/runs/<run_id>/export.json")

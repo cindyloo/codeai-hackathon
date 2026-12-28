@@ -23,7 +23,7 @@ root
         │        └ R_shoulder ─ R_elbow ─ R_hand
         ├ L_hip ─ L_knee ─ L_foot
         ├ R_hip ─ R_knee ─ R_foot
-        └ tail ─ tail_tip                      (fish only)
+        └ tail ─ tail_tip                      (animals only)
 ```
 
 The set is closed: any other bone name raises `ContractError`.
@@ -31,14 +31,16 @@ The set is closed: any other bone name raises `ContractError`.
 A GLB rig may lack any of the twelve limb bones and the two tail bones
 (`schemas.OPTIONAL_BONES`: the arms' shoulders, elbows and hands, the legs'
 hips, knees and feet, and `tail`, `tail_tip`). An armless tomato with legs is
-still an avatar, and so is a fish: seg_server rigs one as a spine with fins
-and a tail; the pectoral fins drive the arm bones, `joint_tail_base` and
-`joint_tail_tip` the tail, and it has no legs. Poses leave missing bones
-alone. The body — hips, spine, neck, head — is required. Each avatar's
-`bones` lists the ones its model really has. The tail points straight back
-(-Z): `tail` y wags it, x lifts it. The stick figure draws no tail. Training
-still scores against the full figure, so a fish can be rewarded for leg moves
-it cannot show.
+still an avatar, and so is a fish: seg_server rigs one as a spine with fins and
+a tail; the pectoral fins drive the arm bones, `joint_tail_base` and
+`joint_tail_tip` the tail, and it has no legs. Poses leave missing bones alone.
+A bird and a four-legged animal can have a tail too. The body — hips, spine,
+neck, head — is required. Each avatar's `bones` lists the ones its model really
+has. The tail points straight back (-Z): `tail` y wags it, x lifts it. A
+four-legged animal's may hang down or stand up instead; `tail_tilt` on the
+avatar is that angle, and the sliders and built-in moves turn a wag to match.
+The stick figure draws no tail. Training still scores against the full figure,
+so a fish can be rewarded for leg moves it cannot show.
 
 12 of the 18 are articulated (`schemas.ARTICULATED_BONES`) — training moves only
 these. Hands and feet follow their parents.
@@ -80,7 +82,8 @@ save but are not learned.
 `L_hand` and `L_foot` turn at the wrist and ankle. seg_server's skeleton
 has `joint_wrist_*` and `joint_ankle_*` for that (its `joint_hand_*` is at
 the fingertips and `joint_foot_*` mid-sole); the rename makes the wrist
-`L_hand` and the ankle `L_foot` and leaves the fingertip and sole joints
+`L_hand` and the ankle `L_foot` (on four legs, `joint_front_ankle_*` is the
+hand and `joint_rear_ankle_*` the foot) and leaves the fingertip and sole joints
 with their seg_server names. A rig from before seg_server added them is
 re-rigged with them the next time it loads from the cache.
 
@@ -401,6 +404,9 @@ PROVIDER_POSING=real flask --app app run
 | GET | `/api/training/runs/<id>/events` | SSE: `episode` events, then `end` |
 | POST | `/api/training/runs/<id>/{stop,pause,resume,speed}` | control |
 | GET | `/api/training/runs/<id>/export.glb` | posed GLB + embedded metadata |
+| GET | `/api/avatars/<id>/export.glb` | the avatar with every move on its Play list, each its own animation; `?clip=<id>` adds one that isn't saved yet, first |
+| POST | `/api/avatars/<id>/export.usdz`, `/api/training/runs/<id>/export.usdz` | job → `{url}`, the same model as a USDZ (needs the real rigger); USD has one timeline, so the moves play one after another in the GLB's order |
+| GET | `/api/exports/<key>.usdz` | the USDZ a job made; only the last few are kept |
 | GET | `/api/training/runs/<id>/export.json` | poses + provenance, for the animation step |
 | GET/POST | `/api/behaviours` | named behaviours |
 

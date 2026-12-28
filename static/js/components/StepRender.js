@@ -6,7 +6,7 @@ import {
   ref,
 } from "vue";
 
-import { api } from "../api.js";
+import { ModelDownload } from "./ModelDownload.js";
 import { recordCanvas } from "../recorder.js";
 import {
   PLAYBACK_SPEEDS,
@@ -43,6 +43,7 @@ function downloadFilename(name) {
 }
 
 export const StepRender = {
+  components: { ModelDownload },
   setup() {
     const canvas = ref(null);
     const resultDialog = ref(null);
@@ -139,9 +140,8 @@ export const StepRender = {
     }
 
     // Only a GLB rig has a model to download; a stick figure would just 409.
-    const glbUrl = computed(() =>
-      state.avatar?.rig?.format === "glb"
-        ? api.exportAvatarGlbUrl(state.avatar.id) : null);
+    const modelId = computed(() =>
+      state.avatar?.rig?.format === "glb" ? state.avatar.id : null);
 
     function closeResult() {
       resultDialog.value?.close();
@@ -158,7 +158,7 @@ export const StepRender = {
       canvas,
       closeResult,
       error,
-      glbUrl,
+      modelId,
       makeVideo,
       paused,
       percent,
@@ -267,10 +267,7 @@ export const StepRender = {
               <span>{{ VIDEO_WIDTH }} × {{ VIDEO_HEIGHT }} WebM</span>
             </div>
             <div class="row">
-              <a v-if="glbUrl" class="button ghost" :href="glbUrl" download
-                 title="Your 3D model with every move on your list, for Blender, three.js or loading back in here">
-                Download 3D model
-              </a>
+              <ModelDownload v-if="modelId" :avatar-id="modelId" />
               <button class="primary"
                       :disabled="!ready || !selected || busy"
                       @click="makeVideo">

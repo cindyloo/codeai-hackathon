@@ -83,7 +83,7 @@ const PARTS = [
   { id: "R_arm", label: "Right arm", side: "R", controls: ARM },
   { id: "L_leg", label: "Left leg", side: "L", controls: LEG },
   { id: "R_leg", label: "Right leg", side: "R", controls: LEG },
-  // It points straight back from the hips.
+  // As if it pointed straight back from the hips; see turned().
   { id: "tail", label: "Tail", controls: [
     { id: "wag", label: "Wag", min: -45, max: 45, bone: "tail", axis: "y" },
     { id: "lift", label: "Lift", min: -30, max: 30, bone: "tail", axis: "x" },
@@ -167,7 +167,7 @@ function fromPose(pose) {
   for (const part of allParts()) {
     for (const c of part.controls) {
       if (!c.axis) continue;
-      const angle = euler(turned(pose[boneOf(part, c)], true))["xyz".indexOf(c.axis)];
+      const angle = euler(turned(pose[boneOf(part, c)], boneOf(part, c), true))["xyz".indexOf(c.axis)];
       v[part.id][c.id] = Math.round(signOf(part, c) * angle * 10) / 10 || 0;
     }
   }
@@ -180,12 +180,17 @@ const restValues = () => fromPose(avatarRest());
 /**
  * A four-legged animal drawn side-on faces along X, not +Z. Its sliders work
  * as if it faced front; this turns a rotation from that to the way it faces
- * (or `back`), as Body.turned does on the server.
+ * (or `back`), as Body.turned does on the server. Its tail's sliders work as
+ * if it pointed straight back, and turn to where it does (Body.aim_tail), so
+ * "Wag" swings one that hangs down instead of twisting it.
  */
-function turned(q, back = false) {
+function turned(q, bone, back = false) {
   const facing = state.avatar?.facing || 0;
-  if (!facing || !q) return q;
-  const turn = new THREE.Quaternion(...quat(0, back ? -facing : facing, 0));
+  const tilt = /^tail/.test(bone) ? state.avatar?.tail_tilt || 0 : 0;
+  if (!(facing || tilt) || !q) return q;
+  const turn = new THREE.Quaternion(...quat(0, facing, 0))
+    .multiply(new THREE.Quaternion(...quat(tilt, 0, 0)));
+  if (back) turn.invert();
   return turn.clone().multiply(new THREE.Quaternion(...q))
     .multiply(turn.clone().invert()).toArray();
 }
@@ -210,7 +215,7 @@ function toPose(v) {
   // Every bone, so nothing a previous move bent stays bent.
   return {
     ...avatarRest(),
-    ...Object.fromEntries(Object.entries(angles).map(([bone, xyz]) => [bone, turned(quat(...xyz))])),
+    ...Object.fromEntries(Object.entries(angles).map(([bone, xyz]) => [bone, turned(quat(...xyz), bone)])),
   };
 }
 
