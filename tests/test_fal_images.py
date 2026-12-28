@@ -90,16 +90,35 @@ def test_animated_style_edits_with_kontext_leading_with_the_subject(
     monkeypatch.setattr(config, "FAL_RENDER_MODEL", "render-model")
     client = stub(edited(b"out"))
 
-    fal_images.render_sketch(b"x", "a dog", style="animated")
+    fal_images.render_sketch(b"x", "a robot", style="animated")
 
     model_id, arguments = client.calls[0]
     instruction = arguments["prompt"]
     assert model_id == "render-model"
     assert arguments["image_url"] == data_uri(b"x")
-    assert instruction.index("a dog") < 40
+    assert instruction.index("a robot") < 40
     assert "Front view" in instruction
     assert fal_images.FULL_BODY_HINT in instruction
     assert "three-quarter view" in instruction.split("Avoid:")[1]
+
+
+@pytest.mark.parametrize("prompt, side_on", [
+    ("my brown horse", True), ("Two PUPPIES", True), ("a goldfish", True),
+    ("a scary shark", True), ("race car", True), ("wolves", True),
+    ("a robot", False), ("a girl with a carrot", False), ("a parrot", False),
+    ("a scarf", False),
+])
+def test_long_things_keep_the_view_they_were_drawn_in(
+        stub, prompt, side_on):
+    for style in fal_images.RENDER_STYLES:
+        client = stub(edited(b"out"))
+        fal_images.render_sketch(b"x", prompt, style=style)
+        text = client.calls[0][1]["prompt"]
+        assert ("front view" in text.lower()) is not side_on
+        assert "{" not in text
+        if style == "animated":
+            assert ("in profile" in text) is side_on
+            assert ("Avoid: three-quarter view" in text) is not side_on
 
 
 def test_slow_start_is_reported_once_while_still_queued(monkeypatch):

@@ -14,6 +14,7 @@ the SDK, so nothing here echoes a secret.
 from __future__ import annotations
 
 import base64
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -220,14 +221,38 @@ FULL_BODY_NEGATIVE_HINT = "close-up, cropped, zoomed in, cut off at the edges"
 #: (otherwise it drifts to the three-quarter view character art defaults to).
 _RENDER_FRAMING = (
     "Keep the exact pose from the drawing, with the same position of every "
-    "limb. Front view: the subject faces the viewer straight on, head and "
-    f"body not turned. Framing: {FULL_BODY_HINT}. A single subject, "
+    f"limb. {{view}} Framing: {FULL_BODY_HINT}. A single subject, "
     "centered in frame. Background: "
     "plain, solid pure white, nothing else, no shadows, no ground line."
 )
 _RENDER_NEGATIVE_HINT = (
     "three-quarter view, side view, profile, turned head, turned body"
 )
+_FRONT_VIEW = ("Front view: the subject faces the viewer straight on, head "
+               "and body not turned.")
+_VIEW_AS_DRAWN = ("Keep the view exactly as drawn: if the drawing shows it "
+                  "from the side, keep it in profile, facing the same way.")
+
+#: Long, low things: four-legged animals, fish and vehicles. The avatar
+#: builder wants these from the side, where most of their surface shows, so a
+#: drawing of one from the side must not be turned to the front here. (It
+#: turns the ones drawn from the front itself, once it has seen which stand
+#: on four legs.)
+_SIDE_ON = re.compile(
+    r"\b(?:(?:horse|pony|ponie|foal|unicorn|zebra|donkey|mule|cow|bull|calf|goat|"
+    r"sheep|lamb|pig|dog|puppy|puppie|cat|kitten|kitty|kittie|lion|tiger|leopard|cheetah|"
+    r"panther|wolf|fox|bear|deer|reindeer|moose|elephant|rhino|hippo|giraffe|"
+    r"camel|llama|alpaca|mouse|rat|hamster|squirrel|rabbit|bunny|bunnie|"
+    r"turtle|tortoise|lizard|crocodile|alligator|"
+    r"triceratop|stegosauru|shark|whale|dolphin|orca|eel|salmon|trout|tuna|"
+    r"[a-z]*fish|car|truck|lorry|lorrie|van|bus|tractor|train|bike|bicycle|"
+    r"motorbike|motorcycle|scooter)(?:s|es)?|wolves|calves|mice)\b",
+    re.IGNORECASE)
+
+
+def seen_from_the_side(prompt: str) -> bool:
+    """Whether a description names something best drawn from the side."""
+    return bool(_SIDE_ON.search(prompt or ""))
 
 #: Render styles the browser may pick between. "lines" keeps the child's own
 #: strokes and only colors them in, via the edge-conditioned model — its
@@ -238,8 +263,8 @@ _RENDER_NEGATIVE_HINT = (
 RENDER_STYLES = {
     "lines": (
         "{prompt}. A children's line drawing colored in with flat colors: "
-        "bold black outlines, every shape filled with solid color, front "
-        "view, the whole subject fully visible and centered, on a plain "
+        "bold black outlines, every shape filled with solid color, "
+        "{view}the whole subject fully visible and centered, on a plain "
         "solid pure white background."
     ),
     "animated": (
@@ -282,12 +307,18 @@ def render_sketch(image_bytes: bytes, prompt: str, *,
     """
     if style not in RENDER_STYLES:
         raise ValueError(f"unknown render style {style!r}")
-    text = RENDER_STYLES[style].format(prompt=prompt)
+    side_on = seen_from_the_side(prompt)
+    if style == "lines":   # the drawing's edges already fix the view
+        view = "" if side_on else "front view, "
+    else:
+        view = _VIEW_AS_DRAWN if side_on else _FRONT_VIEW
+    text = RENDER_STYLES[style].format(prompt=prompt, view=view)
     if style == "lines":
         return _trace_lines(image_bytes, text,
                             model_id=model_id or config.FAL_LINES_MODEL,
                             seed=seed, on_slow_start=on_slow_start)
-    avoid = ", ".join(p for p in (negative_prompt, _RENDER_NEGATIVE_HINT) if p)
+    avoid = ", ".join(p for p in (
+        negative_prompt, None if side_on else _RENDER_NEGATIVE_HINT) if p)
     text += f" Avoid: {avoid}."
     return _edit_image(image_bytes, text,
                        model_id=model_id or config.FAL_RENDER_MODEL,
