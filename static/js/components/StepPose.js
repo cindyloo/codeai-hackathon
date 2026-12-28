@@ -46,6 +46,7 @@ export const StepPose = {
     const dragged = ref(null);
     const jointMoves = ref({});
     const jointCanvas = ref(null);
+    const builder = ref(null);
     const builderPreview = ref({ pose: null, clip: null });
     // The usual view and the builder share one canvas, so pulling the body in
     // the usual view can open the builder without letting go of it.
@@ -135,6 +136,7 @@ export const StepPose = {
       prompt, busy, progress, message, error, state, saved, fromModel,
       ideas, learned, learning, useLearned, generate, saveAsBehaviour, goTo, building, builderPreview, mode, shown, pulled,
       dragged, jointMoves, jointCanvas, mirroring, addOtherSide, canMirror,
+      builder, resetPose: () => builder.value?.resetSliders(),
       resetJoints: () => jointCanvas.value?.resetJointMoves(),
       select: (clip) => { mode.value = ""; state.activeClip = clip; },
       open: (which) => {
@@ -202,7 +204,7 @@ export const StepPose = {
           </div>
           <JointEditor v-if="mode === 'joints'" :moves="jointMoves"
                        @reset="resetJoints" />
-          <MoveBuilder v-if="mode === 'build'" :dragged="dragged"
+          <MoveBuilder v-if="mode === 'build'" ref="builder" :dragged="dragged"
                        @preview="builderPreview = $event"
                        @saved="builderSaved" />
           <MoveCombiner v-if="mode === 'combine'"
@@ -256,6 +258,10 @@ export const StepPose = {
                         :label="mode === 'combine' ? (shown.clip ? 'Combined' : 'Pick some moves')
                                : mode === 'build' ? (shown.clip ? 'Your poses' : 'Sliders')
                                : shown.clip ? shown.clip.name : 'Waiting'" />
+          <div v-if="mode === 'build'" class="row">
+            <button class="ghost" @click="resetPose"
+                    title="Untwist everything. Poses you've added are kept.">Reset pose</button>
+          </div>
           <p v-if="!mode"><strong>Hold Shift and drag</strong> a leg, an arm or
             any other part to pull it. Drag without Shift to turn the model.</p>
           <p class="muted" v-if="mode === 'joints'">
