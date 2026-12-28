@@ -224,7 +224,8 @@ export const MoveBuilder = {
   props: { dragged: { type: Object, default: null } },
   emits: ["preview", "saved"],
   setup(props, { emit }) {
-    const values = reactive(restValues());
+    // Opened by pulling the body: carry on from there.
+    const values = reactive(props.dragged ? fromPose(props.dragged) : restValues());
     const poses = ref([]);         // captured slider snapshots
     const name = ref("My move");
     const busy = ref(false);

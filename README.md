@@ -97,9 +97,11 @@ on a persistent volume.
 
 ## Posing by hand
 
-In Teach > Build a move by hand, pull any part of the avatar and the joints
-above it turn to follow, live (`static/js/drag.js`); the sliders move to match.
-Dragging the background turns the model. Bones turn but don't move apart, so a
+On Teach, hold Shift and drag any part of the avatar: the joints above it turn
+to follow, live (`static/js/drag.js`). That opens Build a move by hand, where
+the sliders move to match. A drag without Shift always turns the model. A touch
+screen has no Shift, so there a finger on the body pulls it once the builder is
+open. Bones turn but don't move apart, so a
 part can go only as far as its limb reaches.
 
 ## Moves that fit the body

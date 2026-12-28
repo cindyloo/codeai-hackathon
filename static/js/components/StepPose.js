@@ -47,6 +47,16 @@ export const StepPose = {
     const jointMoves = ref({});
     const jointCanvas = ref(null);
     const builderPreview = ref({ pose: null, clip: null });
+    // The usual view and the builder share one canvas, so pulling the body in
+    // the usual view can open the builder without letting go of it.
+    const shown = computed(() => (building.value ? builderPreview.value
+      : { pose: avatarRest(), clip: state.activeClip }));
+    function pulled(pose) {
+      dragged.value = pose;
+      if (mode.value === "build") return;
+      builderPreview.value = { pose, clip: null };
+      mode.value = "build";
+    }
 
     async function generate() {
       if (!prompt.value.trim() || busy.value) return;
@@ -123,7 +133,7 @@ export const StepPose = {
 
     return {
       prompt, busy, progress, message, error, state, saved, fromModel,
-      ideas, learned, learning, useLearned, generate, saveAsBehaviour, goTo, building, builderPreview, mode,
+      ideas, learned, learning, useLearned, generate, saveAsBehaviour, goTo, building, builderPreview, mode, shown, pulled,
       dragged, jointMoves, jointCanvas, mirroring, addOtherSide, canMirror,
       resetJoints: () => jointCanvas.value?.resetJointMoves(),
       select: (clip) => { mode.value = ""; state.activeClip = clip; },
@@ -239,14 +249,15 @@ export const StepPose = {
                         :editJoints="Boolean(state.avatar.rig.joints_movable)"
                         @jointMoves="jointMoves = $event"
                         label="Joints" />
-          <AvatarCanvas v-else-if="building" :key="mode" :posable="mode === 'build'"
-                        @posed="dragged = $event" :rig="state.avatar.rig"
-                        :pose="builderPreview.pose" :stretch="builderPreview.stretch || 0"
-                        :clip="builderPreview.clip"
-                        :label="mode === 'combine' ? (builderPreview.clip ? 'Combined' : 'Pick some moves')
-                               : builderPreview.clip ? 'Your poses' : 'Sliders'" />
-          <AvatarCanvas v-else :rig="state.avatar.rig" :clip="state.activeClip"
-                        :label="state.activeClip ? state.activeClip.name : 'Waiting'" />
+          <AvatarCanvas v-else :key="mode === 'combine' ? 'combine' : 'main'"
+                        :posable="mode !== 'combine'" :touchPulls="mode === 'build'"
+                        @posed="pulled" :rig="state.avatar.rig"
+                        :pose="shown.pose" :stretch="shown.stretch || 0" :clip="shown.clip"
+                        :label="mode === 'combine' ? (shown.clip ? 'Combined' : 'Pick some moves')
+                               : mode === 'build' ? (shown.clip ? 'Your poses' : 'Sliders')
+                               : shown.clip ? shown.clip.name : 'Waiting'" />
+          <p v-if="!mode"><strong>Hold Shift and drag</strong> a leg, an arm or
+            any other part to pull it. Drag without Shift to turn the model.</p>
           <p class="muted" v-if="mode === 'joints'">
             Blue dots are joints. Drag one to move it; moved ones turn pink.
             Drag anywhere else to turn the model.
@@ -256,9 +267,10 @@ export const StepPose = {
             once. Try a tail wag with a fin flap at 2× speed.
           </p>
           <p class="muted" v-else-if="building">
-            Grab any part of your avatar and pull it, or use the sliders, then
-            add the pose. Add a few to make it move. Drag the background to turn
-            the model.
+            <strong>Hold Shift and drag</strong> any part of your avatar to pull
+            it (on a touch screen, just drag it), or use the sliders, then add
+            the pose. Add a few to make it move. Drag without Shift to turn the
+            model.
           </p>
           <p class="muted" v-else-if="!state.activeClip">
             Make a move and it'll play here on a loop.
