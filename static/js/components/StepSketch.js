@@ -135,7 +135,10 @@ export const StepSketch = {
       report("Cleaning up your drawing...");
       try {
         const { extractLineDrawing } = await import("/js/pipeline/pipeline.js");
-        const { outputBlob } = await extractLineDrawing(blob);
+        // White paper, not see-through: behind the default's transparency is
+        // black, so a model that ignores alpha gets a solid black square.
+        const { outputBlob } = await extractLineDrawing(
+          blob, { outputBackground: "white" });
         return { blob: outputBlob, cleaned: true };
       } catch (err) {
         // A pipeline bug shouldn't block Phase 1 — fall back to the raw capture.
