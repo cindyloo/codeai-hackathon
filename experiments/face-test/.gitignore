@@ -1,0 +1,3 @@
+# Downloaded or personal files: fetched locally, never committed.
+vendor/
+*.glb

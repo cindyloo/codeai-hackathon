@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face test</title>
+<!-- connect-src 'self' keeps this page from sending anything anywhere else:
+     not the photo, and not MediaPipe's usage data either. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://unpkg.com; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; form-action 'none'">
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+} }
+</script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; font: 16px/1.45 system-ui, sans-serif; color: #1f2937; background: #eef2f7; }
+  #stage { position: relative; flex: 1; min-width: 0; }
+  #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  #ink { pointer-events: none; }
+  #stage.tracing #ink { pointer-events: auto; cursor: crosshair; }
+  #hint { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); background: #1f2937; color: #fff; padding: 8px 16px; border-radius: 20px; pointer-events: none; }
+  #hint:empty { display: none; }
+  aside { width: 340px; padding: 20px; overflow-y: auto; background: #fff; }
+  h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 22px 0 6px; }
+  p { margin: 6px 0; } .small { font-size: 14px; color: #4b5563; }
+  button { font: inherit; padding: 9px 12px; margin: 4px 4px 4px 0; border: 1px solid #94a3b8; border-radius: 9px; background: #fff; cursor: pointer; }
+  button.main { background: #2563eb; border-color: #2563eb; color: #fff; }
+  button.on { background: #dc2626; border-color: #dc2626; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+  video, #photo { width: 100%; border-radius: 9px; background: #111; display: block; margin: 6px 0; }
+  video { position: absolute; width: 1px !important; height: 1px; opacity: 0; pointer-events: none; }
+  #photo.mirror { transform: scaleX(-1); }
+  fieldset { border: 1px solid #cbd5e1; border-radius: 9px; padding: 4px 12px; margin: 8px 0; } [hidden] { display: none !important; }
+  input[type=range] { width: 100%; } label { display: block; margin: 8px 0; }
+  #problem { color: #b91c1c; }
+  meter { width: 130px; } td { padding: 1px 8px 1px 0; font-size: 14px; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="view"></canvas><canvas id="ink"></canvas><div id="hint" role="status">Loading the character…</div></div>
+<aside>
+  <h1>Teach it your face</h1>
+  <p class="small">Your camera picture stays on this computer and is never saved.</p>
+
+  <h2>1. Mark the face</h2>
+  <p class="small">Turn and zoom in on the head first, then draw a loop around each eye and tap the mouth.</p>
+  <button id="eye">Trace an eye</button><button id="brow">Trace an eyebrow</button>
+  <button id="newBrow">Draw a new eyebrow</button><button id="mouth">Tap the mouth</button><button id="undo" disabled>Undo last mark</button>
+  <label><input id="both" type="checkbox" checked> Do both sides at once</label>
+  <p class="small" id="marks">Nothing marked yet.</p>
+
+  <h2>2. Make a face</h2>
+  <button id="camera">Turn on camera</button>
+  <button id="snap" class="main" disabled>Freeze this face</button>
+  <button id="relaxed" disabled>This is my normal face</button>
+  <label class="small">Or choose a photo: <input id="file" type="file" accept="image/*"></label>
+  <video id="video" playsinline muted></video><canvas id="photo" hidden></canvas>
+  <p id="problem" role="alert"></p>
+  <table id="scores"></table>
+
+  <h2>3. Play</h2>
+  <fieldset><legend>How it copies you</legend>
+    <label><input type="radio" name="how" id="cartoon" checked> Cartoonize my expression</label>
+    <label><input type="radio" name="how" id="real"> Mirror me: my real eyes and mouth</label>
+  </fieldset>
+  <button id="make" class="main" disabled>Make the face</button><button id="relax" disabled>Relax</button>
+  <p><button id="record">Record a movie</button></p>
+  <label><input id="voice" type="checkbox" checked> Record my voice too</label>
+  <label>Exaggerate <input id="more" type="range" min="0.5" max="3" step="0.1" value="1.3"></label>
+  <label>Inside of the mouth <select id="inside"><option value="#f0708f">Pink</option><option value="#ffffff">White</option></select></label>
+  <label><input id="blinks" type="checkbox"> Blink on its own</label>
+  <label>Body move <select id="move"><option value="">Stand still</option></select></label>
+</aside>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
