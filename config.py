@@ -149,11 +149,11 @@ FAL_KEY = os.environ.get("FAL_KEY", "").strip()
 FAL_RENDER_MODEL = os.environ.get(
     "FAL_RENDER_MODEL", "fal-ai/flux-pro/kontext").strip()
 
-#: Edge-conditioned (canny ControlNet) generator for the "lines" sketch
-#: render: traces the drawing's strokes and colors them in. Must accept the
-#: same inputs as Z-Image's ControlNet (image_url, preprocess, control_scale).
+#: Image editor for "Use my drawing", which neatens a drawing without redrawing
+#: it. Must accept the same inputs as Qwen Image Edit (image_urls,
+#: negative_prompt, image_size).
 FAL_LINES_MODEL = os.environ.get(
-    "FAL_LINES_MODEL", "fal-ai/z-image/turbo/controlnet").strip()
+    "FAL_LINES_MODEL", "fal-ai/qwen-image-edit-2511").strip()
 
 #: Image editor for the T-pose redraw (stage 1). A separate setting so the
 #: two features can diverge later.

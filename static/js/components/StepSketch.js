@@ -2,6 +2,7 @@
 
 import { computed, onMounted, ref } from "vue";
 import { api } from "../api.js";
+import { PALETTE, shapeAt } from "../coloring.js";
 import { generatePosedAvatar, setAvatar, goTo, state } from "../store.js";
 
 export const StepSketch = {
@@ -17,20 +18,29 @@ export const StepSketch = {
     // line pipeline: that traces it into black lines and drops its colours.
     const hasPhoto = ref(false);
     const renderPrompt = ref("");
-    const renderStyle = ref("animated"); // "lines" | "animated"
+    const renderStyle = ref("lines"); // "lines" | "animated"
     const renderBusy = ref(false);
     const renderProgress = ref(0);
     const renderMessage = ref("");
     const renderError = ref(null);
     const renderedImage = ref(null);
-    const tool = ref("pen"); // "pen" | "eraser"
+    const tool = ref("pen"); // "pen" | "brush" | "fill" | "eraser"
+    const color = ref(PALETTE[0][1]);
+    // Colors someone put on themselves: kept, where a plain line drawing
+    // gets its colors from the image model.
+    const hasColor = ref(false);
+    const hint = ref("");
     const undoStack = ref([]);
     let renderedBlob = null;
     let renderedCreation = null; // the saved copies renderedBlob belongs to
     let ctx = null;
+    // The canvas shows two layers: color (or a photo) under the drawn lines.
+    let paint = null;
+    let ink = null;
     let drawing = false;
 
     const PEN_WIDTH = 7;
+    const BRUSH_WIDTH = 26;
     const ERASER_WIDTH = 28;
     const UNDO_HISTORY_LIMIT = 20;
 
@@ -41,16 +51,30 @@ export const StepSketch = {
       el.width = 640;
       el.height = 640;
       ctx = el.getContext("2d");
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, el.width, el.height);
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
+      [paint, ink] = [0, 1].map(() => {
+        const layer = document.createElement("canvas");
+        layer.width = el.width;
+        layer.height = el.height;
+        const g = layer.getContext("2d", { willReadFrequently: true });
+        g.lineCap = g.lineJoin = "round";
+        return g;
+      });
+      show();
     });
+
+    function show() {
+      const { width, height } = canvas.value;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(paint.canvas, 0, 0);
+      ctx.drawImage(ink.canvas, 0, 0);
+    }
 
     function pushUndoSnapshot() {
       const el = canvas.value;
       undoStack.value.push({
-        imageData: ctx.getImageData(0, 0, el.width, el.height),
+        layers: [paint, ink].map((g) => g.getImageData(0, 0, el.width, el.height)),
+        hadColor: hasColor.value,
         hadDrawing: hasDrawing.value,
         hadPhoto: hasPhoto.value,
       });
@@ -60,7 +84,10 @@ export const StepSketch = {
     function undo() {
       const entry = undoStack.value.pop();
       if (!entry) return;
-      ctx.putImageData(entry.imageData, 0, 0);
+      [paint, ink].forEach((g, i) => g.putImageData(entry.layers[i], 0, 0));
+      show();
+      hasColor.value = entry.hadColor;
+      hint.value = "";
       hasDrawing.value = entry.hadDrawing;
       hasPhoto.value = entry.hadPhoto;
       clearRenderedImage();
@@ -76,30 +103,72 @@ export const StepSketch = {
 
     function start(event) {
       if (busy.value || renderBusy.value || glbBusy.value) return;
+      hint.value = "";
+      const { x, y } = positionOf(event);
+      if (tool.value === "fill") { fillShape(x, y); return; }
       pushUndoSnapshot();
       clearRenderedImage();
       drawing = true;
-      hasDrawing.value = true;
-      ctx.strokeStyle = tool.value === "eraser" ? "#ffffff" : "#1e293b";
-      ctx.lineWidth = tool.value === "eraser" ? ERASER_WIDTH : PEN_WIDTH;
-      const { x, y } = positionOf(event);
-      ctx.beginPath();
-      ctx.moveTo(x, y);
+      if (tool.value !== "eraser") hasDrawing.value = true;
+      if (tool.value === "brush") hasColor.value = true;
+      for (const g of layersInUse()) {
+        g.globalCompositeOperation = tool.value === "eraser" ? "destination-out" : "source-over";
+        g.strokeStyle = tool.value === "brush" ? color.value : "#1e293b";
+        g.lineWidth = { pen: PEN_WIDTH, brush: BRUSH_WIDTH, eraser: ERASER_WIDTH }[tool.value];
+        g.beginPath();
+        g.moveTo(x, y);
+      }
       canvas.value.setPointerCapture(event.pointerId);
+      strokeTo(x + 0.1, y);                          // so a tap makes a dot
+    }
+
+    function layersInUse() {
+      return { pen: [ink], brush: [paint], eraser: [paint, ink] }[tool.value];
+    }
+
+    function strokeTo(x, y) {
+      for (const g of layersInUse()) { g.lineTo(x, y); g.stroke(); }
+      show();
+    }
+
+    function fillShape(x, y) {
+      const { width, height } = canvas.value;
+      const lines = ink.getImageData(0, 0, width, height).data;
+      const alpha = new Uint8Array(width * height);
+      for (let i = 0; i < alpha.length; i++) alpha[i] = lines[i * 4 + 3];
+      const shape = shapeAt(alpha, width, height, x, y);
+      if (!shape) {
+        hint.value = "That spot isn't closed in by lines. Tap inside a shape, or use the brush.";
+        return;
+      }
+      pushUndoSnapshot();
+      clearRenderedImage();
+      const picture = paint.getImageData(0, 0, width, height);
+      const rgb = [1, 3, 5].map((at) => parseInt(color.value.slice(at, at + 2), 16));
+      shape.forEach((inside, i) => { if (inside) picture.data.set([...rgb, 255], i * 4); });
+      paint.putImageData(picture, 0, 0);
+      hasColor.value = true;
+      show();
+    }
+
+    function pickColor(value) {
+      color.value = value;
+      if (tool.value !== "brush") tool.value = "fill";
     }
 
     function move(event) {
       if (!drawing) return;
       const { x, y } = positionOf(event);
-      ctx.lineTo(x, y);
-      ctx.stroke();
+      strokeTo(x, y);
     }
 
     function end() { drawing = false; }
 
     function clear() {
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.value.width, canvas.value.height);
+      for (const g of [paint, ink]) g.clearRect(0, 0, canvas.value.width, canvas.value.height);
+      show();
+      hasColor.value = false;
+      hint.value = "";
       hasDrawing.value = false;
       hasPhoto.value = false;
       clearRenderedImage();
@@ -120,8 +189,10 @@ export const StepSketch = {
                                  canvas.value.height / image.height);
           const w = image.width * scale;
           const h = image.height * scale;
-          ctx.drawImage(image, (canvas.value.width - w) / 2,
-                        (canvas.value.height - h) / 2, w, h);
+          paint.globalCompositeOperation = "source-over";
+          paint.drawImage(image, (canvas.value.width - w) / 2,
+                          (canvas.value.height - h) / 2, w, h);
+          show();
           hasDrawing.value = true;
           URL.revokeObjectURL(image.src);
           resolve();
@@ -199,11 +270,19 @@ export const StepSketch = {
       renderError.value = null;
     }
 
-    // The canvas as drawn, and the version the image model works from.
+    // Redrawing needs to know what it is; neatening what's there doesn't.
+    const needsPrompt = computed(() => renderStyle.value !== "lines"
+      && !renderPrompt.value.trim());
+
+    function canvasBlob() {
+      return new Promise((resolve) => canvas.value.toBlob(resolve, "image/png"));
+    }
+
+    // The canvas as drawn, and the version the image model works from. The
+    // clean-up turns everything into black lines, so anything colored skips it.
     async function drawingBlobs(report) {
-      const raw = await new Promise((resolve) =>
-        canvas.value.toBlob(resolve, "image/png"));
-      const image = hasPhoto.value ? raw : (await cleanUpDrawing(raw, report)).blob;
+      const raw = await canvasBlob();
+      const image = hasPhoto.value || hasColor.value ? raw : (await cleanUpDrawing(raw, report)).blob;
       return { raw, image };
     }
 
@@ -241,9 +320,17 @@ export const StepSketch = {
       return new Blob([bytes], { type: `image/${result.output_format}` });
     }
 
+    // Straight to the avatar builder, exactly as drawn: no image model.
+    async function useAsDrawn() {
+      if (renderBusy.value || busy.value || glbBusy.value || !hasDrawing.value) return;
+      clearRenderedImage();
+      renderedBlob = await canvasBlob();
+      renderedImage.value = canvas.value.toDataURL("image/png");
+    }
+
     async function renderImage() {
       if (renderBusy.value || busy.value || glbBusy.value
-          || !renderPrompt.value.trim()
+          || needsPrompt.value
           || !hasDrawing.value) return;
       renderBusy.value = true;
       renderProgress.value = 0;
@@ -251,8 +338,10 @@ export const StepSketch = {
       try {
         const { raw, image } = await drawingBlobs(
           (text) => { renderMessage.value = text; });
-        const result = await api.renderSketch(image, raw, renderPrompt.value,
-          renderStyle.value,
+        const result = await api.renderSketch(image, raw,
+          renderPrompt.value.trim() || "a character",
+          renderStyle.value === "lines" && (hasColor.value || hasPhoto.value)
+            ? "colored" : renderStyle.value,
           (fraction, msg) => { renderProgress.value = fraction; renderMessage.value = msg; });
         renderedBlob = renderedResultBlob(result);
         renderedCreation = result.creation;
@@ -269,7 +358,7 @@ export const StepSketch = {
       canvas, busy, progress, message, error, hasDrawing,
       glbBusy,
       renderPrompt, renderStyle, renderBusy, renderError, renderedImage,
-      tool, undoStack,
+      tool, undoStack, color, hasColor, hint, palette: PALETTE, pickColor, useAsDrawn, needsPrompt,
       start, move, end, clearCanvas, loadFile, loadGlb, bringToLife, renderImage, undo,
       percent: computed(() => Math.round(progress.value * 100)),
       renderPercent: computed(() => Math.round(renderProgress.value * 100)),
@@ -299,6 +388,25 @@ export const StepSketch = {
                 <path d="m15 5 4 4"/>
               </svg>
             </button>
+            <button :class="{ active: tool === 'brush' }" title="Color with a brush"
+                    aria-label="Color with a brush" @click="tool = 'brush'">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none"
+                   stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                   stroke-linejoin="round" aria-hidden="true">
+                <path d="M9.5 13 19.6 2.9a1.5 1.5 0 0 1 2.1 2.1L11.5 15"/>
+                <path d="M7 14a4 4 0 0 1 4 4c0 2.2-2 3.5-4.5 3.5C4 21.5 2.5 20.5 2 19c1.5 0 2-1 2-2a3 3 0 0 1 3-3z"/>
+              </svg>
+            </button>
+            <button :class="{ active: tool === 'fill' }" title="Fill a shape"
+                    aria-label="Fill a shape" @click="tool = 'fill'">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none"
+                   stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                   stroke-linejoin="round" aria-hidden="true">
+                <path d="m10 3 9 9-7.5 7.5a2 2 0 0 1-2.8 0l-6.2-6.2a2 2 0 0 1 0-2.8z"/>
+                <path d="M3 12h15"/>
+                <path d="M21 15s2 2.3 2 3.7a2 2 0 0 1-4 0c0-1.4 2-3.7 2-3.7z"/>
+              </svg>
+            </button>
             <button :class="{ active: tool === 'eraser' }" title="Eraser"
                     aria-label="Eraser" @click="tool = 'eraser'">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none"
@@ -310,6 +418,17 @@ export const StepSketch = {
               </svg>
             </button>
           </div>
+          <div class="palette" role="group" aria-label="Colors">
+            <button v-for="[name, value] in palette" :key="value"
+                    :class="{ active: color === value }" :title="name"
+                    :aria-label="name" :aria-pressed="color === value"
+                    :style="{ background: value }" @click="pickColor(value)"></button>
+            <label class="any-color" title="Any color">
+              <input type="color" aria-label="Any color" :value="color"
+                     @input="pickColor($event.target.value)">
+            </label>
+          </div>
+          <p class="muted" v-if="hint" role="status">{{ hint }}</p>
           <div class="row">
             <button class="ghost"
                     :disabled="!undoStack.length || busy || renderBusy || glbBusy"
@@ -334,7 +453,7 @@ export const StepSketch = {
                    :disabled="renderBusy || busy || glbBusy">
             <button class="primary"
                     :disabled="renderBusy || busy || glbBusy
-                               || !renderPrompt.trim() || !hasDrawing"
+                               || needsPrompt || !hasDrawing"
                     @click="renderImage">
               {{ renderBusy ? 'Rendering…' : 'Render' }}
             </button>
@@ -342,17 +461,23 @@ export const StepSketch = {
           <div class="render-segmented two" role="group" aria-label="Render style">
             <button :class="{ active: renderStyle === 'lines' }"
                     :disabled="renderBusy || busy || glbBusy"
-                    @click="renderStyle = 'lines'">Keep my lines</button>
+                    @click="renderStyle = 'lines'">Use my drawing</button>
             <button :class="{ active: renderStyle === 'animated' }"
                     :disabled="renderBusy || busy || glbBusy"
-                    @click="renderStyle = 'animated'">Cartoon animation</button>
+                    @click="renderStyle = 'animated'">Turn into a cartoon</button>
           </div>
           <p class="muted" v-if="!hasDrawing">Draw something
              on the left first.</p>
-          <p class="muted" v-else>Sends your line drawing and this prompt to
-             a fal.ai image model. The result becomes your rigged avatar.
-             <template v-if="renderStyle === 'lines'">This option takes a good
-             four minutes on the first round.</template></p>
+          <p class="muted" v-else>
+             <template v-if="renderStyle === 'lines'">Tidies wobbly lines and
+             {{ hasColor ? 'keeps your colors' : 'picks colors for you' }}.</template>
+             <template v-else>Redraws it as a cartoon, which may change its
+             shape.</template>
+             Sends your drawing and this prompt to a fal.ai image model.</p>
+          <div class="row as-drawn" v-if="renderStyle === 'lines'">
+            <button class="ghost" :disabled="!hasDrawing || renderBusy || busy || glbBusy"
+                    @click="useAsDrawn">Skip the tidying</button>
+          </div>
 
           <div v-if="renderBusy" class="progress">
             <div class="progress-bar" :style="{ width: renderPercent + '%' }"></div>
@@ -368,7 +493,7 @@ export const StepSketch = {
                   @click="bringToLife">
             {{ busy ? 'Working…' : 'Bring it to life' }}
           </button>
-          <p class="muted">Render your character, then build its skeleton and
+          <p class="muted">Pick your picture above, then build its skeleton and
              open Teach.</p>
 
           <div v-if="busy || glbBusy" class="progress">

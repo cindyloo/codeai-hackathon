@@ -192,9 +192,9 @@ rate-limit usage.
 
 The sketch render (`POST /api/renders`) and T-pose (`POST
 /api/avatars/<id>/tpose`) features use fal.ai instead — set `FAL_KEY`. Models
-default to a canny ControlNet (`fal-ai/z-image/turbo/controlnet`) for the
-"Keep my lines" render, FLUX.1 Kontext (`fal-ai/flux-pro/kontext`) for the
-"Cartoon animation" render and posing, and BiRefNet (`fal-ai/birefnet/v2`) for
+default to Qwen Image Edit (`fal-ai/qwen-image-edit-2511`) for the
+"Use my drawing" render, FLUX.1 Kontext (`fal-ai/flux-pro/kontext`) for the
+"Turn into a cartoon" render and posing, and BiRefNet (`fal-ai/birefnet/v2`) for
 background removal; override with `FAL_LINES_MODEL`, `FAL_RENDER_MODEL`,
 `FAL_TPOSE_MODEL` and `FAL_BG_REMOVAL_MODEL`.
 
@@ -229,7 +229,11 @@ tests/test_contract.py
 
 ## Image pipeline
 
-`static/js/components/StepSketch.js` runs every drawing/photo through a
+On the Draw step people can color their drawing with a brush or a fill bucket
+(`static/js/coloring.js`), always under the lines. "Use my drawing" neatens the
+result with an image model; "Skip the tidying" uses it exactly as drawn.
+
+`static/js/components/StepSketch.js` runs every uncolored line drawing through a
 browser-side OpenCV.js pipeline (`pipeline/src/pipeline.ts`'s
 `extractLineDrawing()`) before sending it to `/api/renders` — perspective
 correction, denoise, illumination normalization, binarize, stroke cleanup.

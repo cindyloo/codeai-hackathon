@@ -2,9 +2,9 @@
 
 The "animated" render and the T-pose redraw go to an instruction-driven image
 editor (FLUX.1 Kontext by default): the drawing goes in as the reference image
-and the prompt says what to do with it. The "lines" render instead goes to an
-edge-conditioned (canny ControlNet) generator, which traces the drawing's own
-strokes, so pose, view and face come from the drawing rather than the model. Background removal is a separate
+and the prompt says what to do with it. The "lines" and "colored"
+renders go to a second editor (Qwen Image Edit by default), which is better at
+neatening a drawing while leaving its pose, proportions and face alone. Background removal is a separate
 segmentation model (BiRefNet), since the editor can't output an alpha channel.
 
 The API key comes from the environment (`FAL_KEY`) and is only ever handed to
@@ -144,21 +144,16 @@ def _edit_image(image_bytes: bytes, instruction: str, *, model_id: str,
     }, seed=seed, on_slow_start=on_slow_start)
 
 
-#: How strictly the "lines" render follows the drawing's edges, 0 to 1 (fal's
-#: default is 0.75). Lower tidies wobbly strokes at the cost of fidelity.
-_LINES_CONTROL_SCALE = 0.9
-
-
-def _trace_lines(image_bytes: bytes, description: str, *, model_id: str,
-                 seed: int = 0,
-                 on_slow_start: Callable[[], None] | None = None) -> dict:
-    """Generate an image that follows the drawing's edges; return it."""
+def _smooth_drawing(image_bytes: bytes, instruction: str, *, avoid: str,
+                    model_id: str,
+                    seed: int = 0,
+                    on_slow_start: Callable[[], None] | None = None) -> dict:
+    """Neaten a drawing without redrawing it; return the first image back."""
     return _generate(model_id, {
-        "prompt": description,
-        "image_url": _data_uri(image_bytes),
-        "preprocess": "canny",
-        "control_scale": _LINES_CONTROL_SCALE,
-        # The sketchpad is square; matching it keeps the edges undistorted.
+        "prompt": instruction,
+        "negative_prompt": avoid,
+        "image_urls": [_data_uri(image_bytes)],
+        # The sketchpad is square; matching it keeps the drawing in place.
         "image_size": "square_hd",
     }, seed=seed, on_slow_start=on_slow_start)
 
@@ -255,18 +250,42 @@ def seen_from_the_side(prompt: str) -> bool:
     """Whether a description names something best drawn from the side."""
     return bool(_SIDE_ON.search(prompt or ""))
 
-#: Render styles the browser may pick between. "lines" keeps the child's own
-#: strokes and only colors them in, via the edge-conditioned model — its
-#: prompt is a plain description of the picture, since that model generates
-#: rather than edits and the edges already fix pose, view and framing.
+#: What "Use my drawing" must not do. The description is only there to say what
+#: the drawing shows: told "a cow munching on grass", a model will otherwise
+#: add the grass, and give the cow the ears it was drawn without.
+_SMOOTH_RULES = (
+    "Keep the same pose, proportions, size and position on the page, however "
+    "unusual they look, and the same face and eyes. Add nothing that is not "
+    "in the drawing: no new body parts, patches, patterns, shading, ground "
+    "or scenery, even if the description mentions them. Plain solid pure "
+    "white background."
+)
+_SMOOTH_NEGATIVE_PROMPT = (
+    "extra ears, extra eyes, extra limbs, shadow, text, photorealistic, "
+    "3d render"
+)
+#: Only for a drawing with no colors yet. In a colored one these may be
+#: exactly what the child painted.
+_UNCOLORED_NEGATIVE_PROMPT = "udder, spots, patterns, grass, ground, scenery"
+
+#: Render styles the browser may pick between. "lines" and "colored" are both
+#: "Use my drawing": they neaten the child's own drawing and change nothing
+#: else, one choosing the colors and the other keeping the child's.
 #: "animated" lets Kontext redraw the drawing as a cartoon character, which
 #: looks more polished but strays further from what was drawn.
 RENDER_STYLES = {
     "lines": (
-        "{prompt}. A children's line drawing colored in with flat colors: "
-        "bold black outlines, every shape filled with solid color, "
-        "{view}the whole subject fully visible and centered, on a plain "
-        "solid pure white background."
+        "Neaten this child's line drawing of {prompt} and color it in. "
+        "Smooth the wobbly lines into clean bold black outlines that follow "
+        "the same path, and fill each shape with one flat color. "
+        f"{_SMOOTH_RULES}"
+    ),
+    "colored": (
+        "Neaten this child's colored drawing of {prompt}. Smooth the wobbly "
+        "lines into clean bold black outlines that follow the same path, and "
+        "make each color flat and even, reaching neatly to the lines around "
+        "it. Keep every color exactly the same and in the same place. "
+        f"{_SMOOTH_RULES}"
     ),
     "animated": (
         "Turn this drawing of {prompt} into a colored 2D cartoon animation "
@@ -294,30 +313,29 @@ def render_sketch(image_bytes: bytes, prompt: str, *,
     rather than letting one bubble up from a request.
 
     ``style`` picks a prompt from ``RENDER_STYLES`` and, with it, the model:
-    ``config.FAL_LINES_MODEL`` for "lines", ``config.FAL_RENDER_MODEL``
+    ``config.FAL_LINES_MODEL`` for "lines" and "colored", ``config.FAL_RENDER_MODEL``
     otherwise.
 
     ``on_slow_start`` is called once if fal is still starting the model up
     after a few seconds, so the caller can tell the user why it's slow.
 
-    Neither model has a negative-prompt field. Kontext gets
-    ``negative_prompt`` folded into the instruction as an explicit list of
-    things to avoid; the "lines" model drops it, since such models tend to
-    draw what a prompt names rather than avoid it, and the drawing's edges
-    already pin down the framing it guards against.
+    Kontext has no negative-prompt field, so it gets ``negative_prompt``
+    folded into the instruction as an explicit list of things to avoid. The
+    others drop it: they keep the drawing's own framing.
     """
     if style not in RENDER_STYLES:
         raise ValueError(f"unknown render style {style!r}")
+    if style != "animated":   # the drawing already fixes the view
+        avoid = _SMOOTH_NEGATIVE_PROMPT
+        if style == "lines":
+            avoid += f", {_UNCOLORED_NEGATIVE_PROMPT}"
+        return _smooth_drawing(image_bytes,
+                               RENDER_STYLES[style].format(prompt=prompt),
+                               avoid=avoid, model_id=model_id or config.FAL_LINES_MODEL,
+                               seed=seed, on_slow_start=on_slow_start)
     side_on = seen_from_the_side(prompt)
-    if style == "lines":   # the drawing's edges already fix the view
-        view = "" if side_on else "front view, "
-    else:
-        view = _VIEW_AS_DRAWN if side_on else _FRONT_VIEW
+    view = _VIEW_AS_DRAWN if side_on else _FRONT_VIEW
     text = RENDER_STYLES[style].format(prompt=prompt, view=view)
-    if style == "lines":
-        return _trace_lines(image_bytes, text,
-                            model_id=model_id or config.FAL_LINES_MODEL,
-                            seed=seed, on_slow_start=on_slow_start)
     avoid = ", ".join(p for p in (
         negative_prompt, None if side_on else _RENDER_NEGATIVE_HINT) if p)
     text += f" Avoid: {avoid}."
