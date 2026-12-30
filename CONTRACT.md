@@ -385,7 +385,7 @@ PROVIDER_POSING=real flask --app app run
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/schema` | bone tree, rest pose, reward labels, active providers |
-| POST | `/api/renders` | multipart `image`, `prompt`, optional `drawing` (the original, for the saved copy) → job → rendered PNG + `creation` (the saved copies: `{id, copies: {kind: url}}`) |
+| POST | `/api/renders` | multipart `image`, `prompt`, optional `style` (`lines`, `colored` to keep the drawing's colors, or `animated`), optional `drawing` (the original, for the saved copy) → job → rendered PNG + `creation` (the saved copies: `{id, copies: {kind: url}}`) |
 | POST | `/api/avatars` | multipart rendered `image`, optional `creation_id` from its render → rigging job |
 | GET | `/api/creations/<id>/<kind>` | download a saved copy; `kind` is `drawing`, `picture`, `model` or `posed` |
 | GET | `/api/avatars/<id>` | avatar record including rig |

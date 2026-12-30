@@ -68,21 +68,28 @@ def test_render_sends_the_drawing_and_returns_the_image(stub, monkeypatch):
     assert "Avoid: blurry" in arguments["prompt"]
 
 
-def test_lines_style_traces_the_drawing_with_the_controlnet_model(
-        stub, monkeypatch):
+@pytest.mark.parametrize("style, colors", [
+    ("lines", "fill each shape with one flat color"),
+    ("colored", "Keep every color exactly the same"),
+])
+def test_smoothing_sends_the_drawing_and_asks_for_nothing_new(
+        stub, monkeypatch, style, colors):
     monkeypatch.setattr(config, "FAL_LINES_MODEL", "lines-model")
     client = stub(edited(b"out"))
 
     result = fal_images.render_sketch(b"\x89PNG drawing", "a dog",
-                                      style="lines", negative_prompt="blurry")
+                                      style=style, negative_prompt="blurry")
 
     assert result["image_bytes"] == b"out"
     model_id, arguments = client.calls[0]
     assert model_id == "lines-model"
-    assert arguments["control_lora_image_url"] == data_uri(b"\x89PNG drawing")
-    assert "image_url" not in arguments
-    assert arguments["prompt"].startswith("a dog.")
-    assert "Avoid" not in arguments["prompt"]
+    assert arguments["image_urls"] == [data_uri(b"\x89PNG drawing")]
+    assert arguments["image_size"] == "square_hd"
+    assert "drawing of a dog" in arguments["prompt"]
+    assert colors in arguments["prompt"]
+    assert "Add nothing that is not in the drawing" in arguments["prompt"]
+    # Spots someone painted themselves must survive.
+    assert ("spots" in arguments["negative_prompt"]) is (style == "lines")
 
 
 def test_animated_style_edits_with_kontext_leading_with_the_subject(
@@ -114,11 +121,13 @@ def test_long_things_keep_the_view_they_were_drawn_in(
         client = stub(edited(b"out"))
         fal_images.render_sketch(b"x", prompt, style=style)
         text = client.calls[0][1]["prompt"]
-        assert ("front view" in text.lower()) is not side_on
         assert "{" not in text
         if style == "animated":
+            assert ("front view" in text.lower()) is not side_on
             assert ("in profile" in text) is side_on
             assert ("Avoid: three-quarter view" in text) is not side_on
+        else:   # these keep whatever view was drawn
+            assert "view" not in text.lower()
 
 
 def test_slow_start_is_reported_once_while_still_queued(monkeypatch):
