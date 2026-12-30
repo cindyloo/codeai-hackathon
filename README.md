@@ -192,7 +192,7 @@ rate-limit usage.
 
 The sketch render (`POST /api/renders`) and T-pose (`POST
 /api/avatars/<id>/tpose`) features use fal.ai instead — set `FAL_KEY`. Models
-default to a canny ControlNet (`fal-ai/flux-control-lora-canny`) for the
+default to a canny ControlNet (`fal-ai/z-image/turbo/controlnet`) for the
 "Keep my lines" render, FLUX.1 Kontext (`fal-ai/flux-pro/kontext`) for the
 "Cartoon animation" render and posing, and BiRefNet (`fal-ai/birefnet/v2`) for
 background removal; override with `FAL_LINES_MODEL`, `FAL_RENDER_MODEL`,

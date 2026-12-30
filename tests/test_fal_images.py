@@ -79,8 +79,9 @@ def test_lines_style_traces_the_drawing_with_the_controlnet_model(
     assert result["image_bytes"] == b"out"
     model_id, arguments = client.calls[0]
     assert model_id == "lines-model"
-    assert arguments["control_lora_image_url"] == data_uri(b"\x89PNG drawing")
-    assert "image_url" not in arguments
+    assert arguments["image_url"] == data_uri(b"\x89PNG drawing")
+    assert arguments["preprocess"] == "canny"
+    assert 0 < arguments["control_scale"] <= 1
     assert arguments["prompt"].startswith("a dog.")
     assert "Avoid" not in arguments["prompt"]
 

@@ -144,9 +144,9 @@ def _edit_image(image_bytes: bytes, instruction: str, *, model_id: str,
     }, seed=seed, on_slow_start=on_slow_start)
 
 
-#: How strictly the "lines" render follows the drawing's edges (fal's default
-#: is 1.0). Lower lets the model tidy wobbly strokes at the cost of fidelity.
-_LINES_CONTROL_STRENGTH = 1.0
+#: How strictly the "lines" render follows the drawing's edges, 0 to 1 (fal's
+#: default is 0.75). Lower tidies wobbly strokes at the cost of fidelity.
+_LINES_CONTROL_SCALE = 0.9
 
 
 def _trace_lines(image_bytes: bytes, description: str, *, model_id: str,
@@ -155,8 +155,9 @@ def _trace_lines(image_bytes: bytes, description: str, *, model_id: str,
     """Generate an image that follows the drawing's edges; return it."""
     return _generate(model_id, {
         "prompt": description,
-        "control_lora_image_url": _data_uri(image_bytes),
-        "control_lora_strength": _LINES_CONTROL_STRENGTH,
+        "image_url": _data_uri(image_bytes),
+        "preprocess": "canny",
+        "control_scale": _LINES_CONTROL_SCALE,
         # The sketchpad is square; matching it keeps the edges undistorted.
         "image_size": "square_hd",
     }, seed=seed, on_slow_start=on_slow_start)
@@ -301,7 +302,7 @@ def render_sketch(image_bytes: bytes, prompt: str, *,
 
     Neither model has a negative-prompt field. Kontext gets
     ``negative_prompt`` folded into the instruction as an explicit list of
-    things to avoid; the "lines" model drops it, since FLUX [dev] tends to
+    things to avoid; the "lines" model drops it, since such models tend to
     draw what a prompt names rather than avoid it, and the drawing's edges
     already pin down the framing it guards against.
     """
